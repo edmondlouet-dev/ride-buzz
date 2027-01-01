@@ -73,7 +73,7 @@ struct ContentView: View {
             Text(tester.method.detail).font(.subheadline.weight(.semibold))
             Button("Right · 1 buzz") { tester.single(.right) }.buttonStyle(Chunky(fill: lime))
             Button("Left · 2 buzzes") { tester.single(.left) }.buttonStyle(Chunky(fill: pink))
-            Button("Off route · 5 quick") { tester.single(.offRoute) }.buttonStyle(Chunky(fill: sky))
+            Button("Off route · 5 buzzes") { tester.single(.offRoute) }.buttonStyle(Chunky(fill: sky))
             Button("Mystery ride · 4 buzzes") { tester.mystery() }.buttonStyle(Chunky(fill: sun))
         }
         .disabled(tester.busy)

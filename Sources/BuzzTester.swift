@@ -6,7 +6,7 @@ import UserNotifications
 enum Cue: String, CaseIterable {
     case right = "Right", left = "Left", offRoute = "Off route"
     var pulses: Int { self == .right ? 1 : self == .left ? 2 : 5 }
-    var gap: Double { self == .offRoute ? 0.55 : 1.0 }
+    var gap: Double { 1.0 }
 }
 
 /// Three ways to buzz a locked phone. The test shows which one works.
@@ -40,6 +40,7 @@ final class BuzzTester: ObservableObject {
     private let recorder: Recorder
     private var jobs: [DispatchWorkItem] = []
     private var player: AVAudioPlayer?
+    private var pulseTimer: DispatchSourceTimer?
 
     init(recorder: Recorder) { self.recorder = recorder }
 
@@ -72,6 +73,7 @@ final class BuzzTester: ObservableObject {
 
     func cancel() {
         jobs.forEach { $0.cancel() }
+        pulseTimer?.cancel()
         finish()
         revealed = true
     }
@@ -114,11 +116,18 @@ final class BuzzTester: ObservableObject {
         let m = method
         log.insert(Fired(cue: cue, method: m, time: Date(),
                          background: UIApplication.shared.applicationState != .active, mystery: mystery), at: 0)
-        for i in 0..<cue.pulses {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * cue.gap) {
-                if m == .notify { self.notify(cue, i) } else { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
-            }
+        // A strict timer, because iOS may shift ordinary delays and make the gaps uneven.
+        pulseTimer?.cancel()
+        var i = 0
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .main)
+        timer.schedule(deadline: .now(), repeating: cue.gap, leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            if m == .notify { self?.notify(cue, i) } else { AudioServicesPlaySystemSound(kSystemSoundID_Vibrate) }
+            i += 1
+            if i == cue.pulses { timer.cancel() }
         }
+        pulseTimer = timer
+        timer.resume()
     }
 
     private func notify(_ cue: Cue, _ i: Int) {
