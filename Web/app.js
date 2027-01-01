@@ -626,7 +626,7 @@
     if (!on) return;
     const going = lap?.since != null;
     $('lapTime').textContent = going ? lapClock(Date.now() / 1000 - lap.since) : 'Ready';
-    $('lapName').textContent = going ? `Lap ${lap.number}` : 'Starts when you cross the line. 3 buzzes';
+    $('lapName').textContent = going ? `Lap ${lap.number}` : 'Cross the line to start';
     $('lapBest').innerHTML = lap?.last != null ? `Last ${lapClock(lap.last)}<br>Best ${lapClock(lap.best)}` : '';
   }
   setInterval(() => { if (riding && lap?.since != null) showLap(); }, 500);

@@ -89,15 +89,17 @@ private struct LockCard: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 12) {
-                Icon(s: s, size: 30).frame(width: 40)
+                Icon(s: s, size: s.symbol == "bicycle" ? 23 : 30).frame(width: 42)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(s.title).font(.system(size: 25, weight: .black, design: .rounded))
-                    if !s.small.isEmpty { Text(s.small).font(.system(size: 14, weight: .bold, design: .rounded)) }
-                }.lineLimit(1).minimumScaleFactor(0.6)
+                    Text(s.title).font(.system(size: 25, weight: .black, design: .rounded)).lineLimit(1).minimumScaleFactor(0.6)
+                    if !s.small.isEmpty {
+                        Text(s.small).font(.system(size: 14, weight: .bold, design: .rounded)).lineLimit(2).minimumScaleFactor(0.85)
+                    }
+                }
                 Spacer(minLength: 4)
                 if s.hasLine {
                     VStack(alignment: .trailing, spacing: 0) {
-                        LapClock(s: s).font(.system(size: 21, weight: .black, design: .rounded)).frame(maxWidth: 92, alignment: .trailing)
+                        LapClock(s: s).font(.system(size: 21, weight: .black, design: .rounded)).frame(maxWidth: 80, alignment: .trailing)
                         Text(s.lastLap.map { "Last \(clock($0))" } ?? "Lap \(s.lap)").font(.system(size: 12, weight: .bold, design: .rounded))
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
