@@ -13,7 +13,14 @@ struct RideBuzzApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            TabView {
+                PlannerView()
+                    .ignoresSafeArea(.container, edges: .top)
+                    .ignoresSafeArea(.keyboard)
+                    .tabItem { Label("Plan", systemImage: "map") }
+                ContentView()
+                    .tabItem { Label("Test", systemImage: "iphone.radiowaves.left.and.right") }
+            }
                 .environmentObject(recorder)
                 .environmentObject(tester)
         }

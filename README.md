@@ -2,6 +2,15 @@
 
 Checks two things before the full route app gets built: can a locked iPhone in a pocket buzz left and right, and does GPS keep recording?
 
+## Planner
+
+The **Plan** tab is a cartoon map with road names, loops from home, sketch to route, tap-to-add places and saved routes. Turn-by-turn buzzing is not built yet.
+
+1. Make a free key at https://openrouteservice.org and paste it into the app's settings. It stays on the phone: never add it to this repository.
+2. Set home in settings (postcode search, or tap the map). Also stays on the phone.
+
+Map data: OpenStreetMap contributors, tiles by OpenFreeMap. Routing: openrouteservice.
+
 ## Get the app file
 GitHub > Actions > latest "Build iPhone app" run > Artifacts > RideBuzz. Unzip it to get `RideBuzz.ipa`.
 

@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ride Buzz planner</title>
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="map"></div>
+<div id="pad" hidden></div>
+
+<div class="round-col">
+  <button class="round" id="gear" aria-label="Settings">⚙︎</button>
+  <button class="round" id="me" aria-label="Show where I am">◎</button>
+</div>
+
+<div id="toast" class="stk" hidden></div>
+
+<section id="panel" class="stk">
+  <div class="tabs" id="tabs">
+    <button data-m="loop" class="on">Loop</button>
+    <button data-m="draw">Sketch</button>
+    <button data-m="points">Points</button>
+    <button data-m="saved">Saved</button>
+    <button id="fold" aria-label="Hide or show panel">▾</button>
+  </div>
+  <div id="body">
+    <div data-p="loop">
+      <label class="lab">Distance <b id="kmOut">20 km</b></label>
+      <input type="range" id="km" min="5" max="100" step="1" value="20">
+      <div class="seg" id="hills"><span>Hills</span><button data-v="flat">Flat</button><button data-v="any" class="on">Any</button><button data-v="hilly">Hilly</button></div>
+      <div class="seg" id="scene"><span>Scenery</span><button data-v="any" class="on">Any</button><button data-v="green">Green</button><button data-v="water">Water</button></div>
+      <button class="big" id="find">Find loops from home</button>
+    </div>
+    <div data-p="draw" hidden>
+      <p>Drag one finger to scribble roughly where you want to go. It snaps to real roads.</p>
+      <label class="check"><input type="checkbox" id="drawHome" checked> Start and finish at home</label>
+      <button class="big" id="drawGo">Start sketching</button>
+    </div>
+    <div data-p="points" hidden>
+      <p>Tap the map to add places to ride through, in order.</p>
+      <label class="check"><input type="checkbox" id="ptHome" checked> Start and finish at home</label>
+      <div class="row"><button class="mini" id="undo">Undo</button><button class="mini" id="clearPts">Clear</button><span id="ptCount"></span></div>
+      <button class="big" id="ptGo">Make route</button>
+    </div>
+    <div data-p="saved" hidden>
+      <div id="savedList"></div>
+      <div class="row"><button class="mini" id="backup">Back up</button><label class="mini">Restore<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
+    </div>
+  </div>
+  <div id="detail" hidden>
+    <div id="results" class="row" hidden></div>
+    <div id="stats"></div>
+    <svg id="profile" viewBox="0 0 300 60" preserveAspectRatio="none" aria-label="Elevation profile"></svg>
+    <div class="row"><button class="mini go" id="save">Save</button><button class="mini" id="gpx">Share GPX</button><button class="mini" id="drop">Close route</button></div>
+  </div>
+</section>
+
+<dialog id="settings" class="stk">
+  <h2>Settings</h2>
+  <label class="lab" for="key">openrouteservice key</label>
+  <input type="password" id="key" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste your key">
+  <p class="small">Stays on this phone.</p>
+  <label class="lab" for="search">Home address or postcode</label>
+  <div class="row"><input type="search" id="search" placeholder="Postcode"><button class="mini" id="searchGo">Search</button></div>
+  <div id="hits"></div>
+  <p id="homeState" class="small"></p>
+  <div class="row"><button class="mini" id="homeMap">Tap home on map</button><button class="mini go" id="done">Done</button></div>
+</dialog>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="vendor/vt.js"></script>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
