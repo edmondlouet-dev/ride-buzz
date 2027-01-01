@@ -79,6 +79,7 @@
     <div class="head"><h2 id="title"></h2><button class="mini" id="drop">Close</button></div>
     <div id="results" class="seg" hidden></div>
     <div id="stats" class="chips"></div>
+    <div id="lapList"></div>
     <svg id="profile" viewBox="0 0 300 50" preserveAspectRatio="none" aria-label="Graph along the route"></svg>
     <p id="graphNote" class="small" hidden>Your speed, start to finish</p>
     <div id="physics" class="physics"><span class="unit"><input id="tIn" type="text" inputmode="numeric" aria-label="Minutes"> min</span><i>at</i><span class="unit"><input id="vIn" type="text" inputmode="decimal" aria-label="Usual speed"> km/h</span><small id="windNote"></small></div>
@@ -98,8 +99,13 @@
   <div><b id="navIn"></b><span id="navName"></span></div>
 </section>
 <section id="riding" class="stk" hidden>
-  <div class="nums"><div><b id="rKm"></b><span>km</span></div><div><b id="rTime"></b><span>moving</span></div><div><b id="rSpeed"></b><span>km/h</span></div><div><b id="rAvg"></b><span>average</span></div><div id="rLeftBox"><b id="rLeft"></b><span>km left</span></div></div>
+  <div class="nums"><div><b id="rKm"></b><span>km</span></div><div><b id="rTime"></b><span id="rMoving">moving</span></div><div><b id="rSpeed"></b><span>km/h</span></div><div><b id="rAvg"></b><span>average</span></div><div id="rLeftBox"><b id="rLeft"></b><span>km left</span></div></div>
   <p id="rNote">Lock your phone and pocket it. <b>1 buzz</b> right, <b>2</b> left, <b>5</b> off route. No buzz: carry on.</p>
+  <div id="lapBox">
+    <div id="lapAsk" class="row"><button class="mini" id="lapSet">Time a lap</button></div>
+    <div id="lapWhere" class="row" hidden><b>Start line:</b><button class="mini" id="lapHere">Here</button><button class="mini" id="lapMap">Tap map</button><button class="mini" id="lapLast">Last one</button></div>
+    <div id="lapRun" class="lap" hidden><div><b id="lapTime"></b><span id="lapName"></span></div><span id="lapBest"></span><button class="mini" id="lapStop">Stop</button></div>
+  </div>
   <button class="big" id="finish">Finish ride</button>
 </section>
 

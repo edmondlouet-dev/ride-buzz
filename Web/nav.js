@@ -2,10 +2,12 @@
 // The iPhone app runs this file outside the web page, so it keeps going with the phone locked.
 (function (root) {
   const L = typeof module !== 'undefined' ? require('./logic.js') : root.L;
-  const PULSES = { right: 1, left: 2, off: 5 };
+  const PULSES = { right: 1, left: 2, lap: 3, off: 5 };
   const ON = 35;        // metres from the line that still count as on the route
   const OFF_AFTER = 6;  // seconds off the line before it warns
   const REPEATS = 3;    // warnings each time you leave the route
+  const GATE = 25;      // metres from the start line that count as crossing it
+  const STILL = 5;      // seconds without moving before it pauses
 
   class Ride {
     constructor(route) {
@@ -30,6 +32,51 @@
       this.anchor = null;     // last place counted towards distance
       this.way = null;        // direction of travel
       this.speed = 0;
+      this.paused = false;    // shown as paused
+      this.stopped = false;   // has stopped since the last counted move
+      this.last = null;       // previous reading
+      this.gate = null;       // start line: [lon, lat]
+      this.gateNo = 0;
+      this.lap = null;        // { t, ridden } when the running lap began
+      this.laps = [];         // { line, seconds, distance }
+      this.pass = null;       // closest approach so far while near the line
+      this.armed = true;
+      this.owed = false;      // a lap buzz waiting for a quiet moment
+    }
+
+    // Sets the start line, or clears it. Finished laps are kept.
+    setGate(p) {
+      this.gate = p;
+      if (p) this.gateNo++;
+      this.lap = null;
+      this.pass = null;
+      this.armed = true;
+      this.owed = false;
+    }
+
+    // Crossing the line starts the timer. Crossing it again ends that lap and starts the next.
+    cross(p, t) {
+      const from = this.last || { p, t };
+      const away = L.metres(this.gate, p);
+      if (this.pass && away > this.pass.d + 12) {
+        const c = this.pass;
+        this.pass = null;
+        this.armed = false;
+        if (this.lap) this.laps.push({ line: this.gateNo, seconds: Math.round((c.t - this.lap.t) * 10) / 10, distance: Math.round(c.ridden - this.lap.ridden) });
+        this.lap = { t: c.t, ridden: c.ridden };
+        this.owed = true;
+        return;
+      }
+      if (away > 40) this.armed = true;
+      // A lap needs some distance in it, so waiting or turning round at the line can't end one.
+      if (!this.armed || (this.lap && this.ridden - this.lap.ridden < 300)) return;
+      const o = L.offset(this.gate, from.p, p);
+      if (o.d > GATE) return;
+      // Time the closest point between two readings. If you're waiting on the line, time the moment you leave.
+      const waiting = this.speed < 1.5 && this.pass && o.d < this.pass.d + 6;
+      if (!this.pass || o.d < this.pass.d || waiting) {
+        this.pass = { d: this.pass ? Math.min(o.d, this.pass.d) : o.d, t: waiting ? t : from.t + o.t * (t - from.t), ridden: this.ridden };
+      }
     }
 
     // Closest place on the route between two distances along it. Prefers places near `expect`.
@@ -58,6 +105,11 @@
       if (acc >= 0 && acc <= 40) {
         const moved = this.count(p, acc, speed, t);
         if (this.line && !this.finished) pulses = this.follow(p, acc, moved, t);
+        if (this.gate) this.cross(p, t);
+        this.last = { p, t };
+        // Turns matter more, so a lap buzz waits if one is close.
+        const turnSoon = this.joined && !this.finished && this.turns.some((x) => x.buzz && !x.told && !x.done && x.at > this.at && x.at - this.at < 60 + this.speed * 8);
+        if (this.owed && !pulses && !turnSoon && t >= this.quietUntil) { this.owed = false; pulses = this.buzz('lap', t); }
       }
       return this.state(pulses, t);
     }
@@ -66,10 +118,18 @@
       if (!this.anchor) { this.anchor = { p, t }; return 0; }
       const d = L.metres(this.anchor.p, p), dt = t - this.anchor.t;
       if (speed >= 0) this.speed = speed; else if (dt > 0) this.speed = d / dt;
-      // Ignore the small wandering GPS does while you wait at lights.
-      if (d < Math.max(6, acc * 0.7)) return 0;
+      // Auto pause: stopped for a few seconds. GPS wanders a little while you wait, so ignore small moves.
+      if (this.paused && speed >= 1.5) this.paused = false;
+      if (d < Math.max(6, acc * 0.7)) {
+        if (dt >= STILL && !(speed >= 1)) this.paused = this.stopped = true;
+        return 0;
+      }
+      if (this.paused && speed >= 0 && speed < 1) { this.anchor = { p, t }; return 0; }
       this.ridden += d;
-      if (dt > 0 && d / dt > 0.7) this.moving += dt;
+      // After a stop, count only the riding part of the time since the last move.
+      if (this.stopped) this.moving += Math.min(dt, d / Math.max(this.speed, 1.5));
+      else if (dt > 0 && d / dt > 0.7) this.moving += dt;
+      this.paused = this.stopped = false;
       this.way = L.bearing(this.anchor.p, p);
       this.anchor = { p, t };
       return d;
@@ -136,8 +196,11 @@
 
     state(pulses, t) {
       const next = this.line && this.joined && !this.finished ? this.turns.find((x) => !x.done) : null;
-      return {
+      const mine = this.laps.filter((l) => l.line === this.gateNo);
+      const s = {
         pulses,
+        paused: this.paused,
+        lap: this.gate ? { since: this.lap ? this.lap.t : null, number: mine.length + 1, last: mine.length ? mine[mine.length - 1].seconds : null, best: mine.length ? Math.min(...mine.map((l) => l.seconds)) : null } : null,
         ridden: Math.round(this.ridden),
         moving: Math.round(this.moving),
         elapsed: Math.round(t - this.first),
@@ -149,13 +212,32 @@
         left: this.line ? Math.max(0, Math.round(this.total - this.at)) : null,
         next: next ? { dir: next.dir, name: next.name || '', round: !!next.round, exit: next.exit || null, in: Math.max(0, Math.round(next.at - this.at)) } : null,
       };
+      s.say = say(s);
+      return s;
     }
+  }
+
+  // The words for the turn card, in the app and on the lock screen.
+  function say(s) {
+    if (!s.route) return null;
+    if (s.finished) return { icon: 'done', big: 'Route done', small: 'Finish to save your ride' };
+    if (!s.joined) return { icon: 'straight', big: 'Head to the route', small: 'Buzzes start when you reach it' };
+    if (s.off) return { icon: 'off', big: 'Off route', small: 'Head back to the purple line' };
+    if (!s.next) return { icon: 'straight', big: 'Follow the line', small: 'No more turns' };
+    const n = s.next, way = { left: 'Left', right: 'Right', straight: 'Straight on', uturn: 'Turn round' }[n.dir];
+    return {
+      icon: n.dir,
+      big: n.in >= 1000 ? (n.in / 1000).toFixed(1) + ' km' : Math.round(n.in / 10) * 10 + ' m',
+      small: way + (n.round ? ' at the roundabout' + (n.exit ? ', exit ' + n.exit : '') : '') + (n.name ? (n.dir === 'straight' ? ', ' : ' onto ') + n.name : ''),
+    };
   }
 
   // Plain text in and out, because that is all the iPhone side passes.
   let current = null;
   const Nav = {
     Ride,
+    say,
+    gate(json) { current.setGate(json ? JSON.parse(json) : null); },
     start(json) { current = new Ride(json ? JSON.parse(json) : null); },
     fix(lon, lat, acc, speed, t) { return JSON.stringify(current.fix(lon, lat, acc, speed, t)); },
   };

@@ -105,10 +105,26 @@ dialog::backdrop{background:rgba(31,26,77,.35)}
 .lm b,.note b{font-weight:900;font-size:12.5px;letter-spacing:-.02em;white-space:nowrap;text-shadow:-2px 0 #fff,2px 0 #fff,0 -2px #fff,0 2px #fff,1.5px 1.5px #fff,-1.5px -1.5px #fff,1.5px -1.5px #fff,-1.5px 1.5px #fff}
 .far .lm b{display:none}
 .note svg{width:32px;height:42px;display:block}
-.me{width:64px;height:64px;position:relative;pointer-events:none}
-.me .cone{position:absolute;inset:0;opacity:0}
-.me .cone svg{width:64px;height:64px;stroke:none}
-.me:after{content:"";position:absolute;left:21px;top:21px;width:22px;height:22px;border-radius:50%;background:var(--pink);border:4px solid #fff;box-shadow:0 0 0 3px var(--ink)}
+.me{width:120px;height:120px;position:relative;pointer-events:none}
+/* A beam that fades out with distance and softens at both sides. */
+.me .cone{position:absolute;inset:0;opacity:0;transition:transform .18s linear,opacity .3s;
+background:radial-gradient(circle,rgba(240,91,178,.85) 12%,rgba(240,91,178,.5) 28%,rgba(240,91,178,.18) 48%,rgba(240,91,178,0) 68%);
+-webkit-mask-image:conic-gradient(from -48deg,transparent 0deg,#000 32deg,#000 64deg,transparent 96deg);mask-image:conic-gradient(from -48deg,transparent 0deg,#000 32deg,#000 64deg,transparent 96deg)}
+.me:after{content:"";position:absolute;left:49px;top:49px;width:22px;height:22px;border-radius:50%;background:var(--pink);border:4px solid #fff;box-shadow:0 0 0 3px var(--ink)}
+.gate svg{width:34px;height:40px;display:block}
+#lapBox .row{margin-top:8px}
+.lap{display:flex;align-items:center;gap:10px;margin-top:10px;background:var(--star);border:2.5px solid var(--ink);border-radius:15px;padding:7px 8px 7px 12px}
+.lap div{flex:1}
+.lap b{display:block;font-weight:900;font-size:26px;letter-spacing:-.04em;line-height:1.05;font-variant-numeric:tabular-nums}
+.lap span{font-weight:700;font-size:13px;font-variant-numeric:tabular-nums}
+#riding.paused{background:#E9E3FF}
+#rMoving{transition:color .2s}
+.paused #rMoving{color:#B3126E}
+#lapList{max-height:150px;overflow:auto}
+#lapList div{display:flex;gap:10px;align-items:baseline;border-bottom:2px dashed rgba(31,26,77,.2);padding:6px 4px;font-size:15px;font-variant-numeric:tabular-nums}
+#lapList b{font-weight:800}
+#lapList span{margin-left:auto;font-weight:600;font-size:13.5px}
+#lapList .best{background:var(--star);border-radius:10px;border-bottom-color:transparent}
 .maplibregl-ctrl-top-left{top:calc(var(--top) + 2px)}
 .maplibregl-ctrl-attrib{font:500 10px Rubik,sans-serif}
 .maplibregl-popup-content{font:700 14px Rubik;border:3px solid var(--ink);border-radius:15px;box-shadow:0 3px 0 var(--ink);padding:10px 12px;background:var(--cream);color:var(--ink)}

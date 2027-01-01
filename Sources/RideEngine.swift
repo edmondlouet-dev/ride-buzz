@@ -12,6 +12,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
     private(set) var riding = false
     private let manager = CLLocationManager()
     private let buzzer = Buzzer()
+    private let card = LiveCard()
     private var script: JSContext?
     private var file: FileHandle?
     private var startedAt = Date()
@@ -24,6 +25,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
 
     override init() {
         super.init()
+        card.clearOld()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.activityType = .fitness
@@ -103,8 +105,17 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
             self.manager.showsBackgroundLocationIndicator = true
             self.manager.startUpdatingLocation()
             self.manager.startUpdatingHeading()
+            // iOS only lets this begin while the app is on screen.
+            self.card.start()
             done(nil)
         }
+    }
+
+    /// Sets the lap start line, as JSON [longitude, latitude], or clears it with nil.
+    func gate(_ at: String?) -> Bool {
+        guard riding, let nav = script?.objectForKeyedSubscript("Nav") else { return false }
+        nav.invokeMethod("gate", withArguments: [at ?? NSNull()])
+        return script?.exception == nil
     }
 
     /// Ends the ride and returns what was recorded. The file stays until `clear`, in case saving fails.
@@ -112,6 +123,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         riding = false
         manager.allowsBackgroundLocationUpdates = false
         buzzer.buzz(0)
+        card.end()
         script = nil
         try? file?.close()
         file = nil
@@ -169,7 +181,9 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
                 let state = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any]
             else { continue }
             lastState = reply
-            if let pulses = state["pulses"] as? Int, pulses > 0 { buzzer.buzz(pulses) }
+            let pulses = state["pulses"] as? Int ?? 0
+            if pulses > 0 { buzzer.buzz(pulses) }
+            card.update(state, now: pulses > 0)
         }
         if UIApplication.shared.applicationState != .background { sendState() }
     }

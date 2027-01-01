@@ -210,6 +210,7 @@
   const ICON = {
     home: '<svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V19H4z"/></svg>',
     star: '<svg viewBox="0 0 34 34"><rect x="2" y="2" width="30" height="30" rx="9" fill="#FFD23F" stroke="#1F1A4D" stroke-width="3"/><path d="M17 8.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z" fill="#fff" stroke="#1F1A4D" stroke-width="2"/></svg>',
+    flag: '<svg viewBox="0 0 34 40"><path d="M5 38V4" stroke-width="4"/><path d="M5 4h25v17H5z" fill="#fff" stroke-width="3"/><path d="M5 4h8.3v5.7H5zM21.7 4H30v5.7h-8.3zM13.3 9.7h8.4v5.6h-8.4zM5 15.3h8.3V21H5zM21.7 15.3H30V21h-8.3z" fill="#1F1A4D" stroke="none"/></svg>',
     note: '<svg viewBox="0 0 40 52"><path d="M20 47.5S4.5 31 4.5 18.5a15.5 15.5 0 0 1 31 0C35.5 31 20 47.5 20 47.5z" fill="#F05BB2" stroke="#1F1A4D" stroke-width="3"/><circle cx="20" cy="18.5" r="5.8" fill="#fff" stroke="#1F1A4D" stroke-width="2.5"/></svg>',
   };
   function marker(ll, cls, html, opts) {
@@ -229,6 +230,7 @@
       markers.push(m);
     }
     if (data.home) markers.push(marker(data.home, 'home', ICON.home));
+    if (riding && gateNow()) markers.push(marker(gateNow(), 'gate', ICON.flag, { anchor: 'bottom-left', offset: [-4, 2] }));
     if (mate && tab === 'meet') markers.push(marker(mate.ll, 'pt mate', 'F'));
     if (tab === 'meet') spots.forEach((s, i) => markers.push(marker(s.ll, 'pt', 'ABC'[i])));
     if (tab === 'plan' && how === 'points') points.forEach((p, i) => markers.push(marker(p, 'pt', String(i + 1))));
@@ -249,13 +251,17 @@
   function showHere() {
     if (!here) return;
     if (!here.marker) {
-      here.marker = marker(here.ll, 'me', '<div class="cone"><svg viewBox="0 0 64 64"><path d="M32 32 15 4Q32-4 49 4z" fill="#F05BB2" fill-opacity=".6"/></svg></div>');
+      here.marker = marker(here.ll, 'me', '<div class="cone"></div>');
       here.marker.getElement().style.zIndex = 5;
     }
     here.marker.setLngLat(here.ll);
     const cone = here.marker.getElement().querySelector('.cone');
     cone.style.opacity = facing === null ? 0 : 1;
-    if (facing !== null) cone.style.transform = `rotate(${facing}deg)`;
+    if (facing !== null) {
+      // Turn the short way round, so passing north doesn't spin it.
+      here.turn = (here.turn ?? facing) + L.swing(here.turn ?? facing, facing);
+      cone.style.transform = `rotate(${here.turn}deg)`;
+    }
     if (follow) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), 15.5), duration: 400, offset: [0, riding ? -60 : -110] });
   }
   function setFollow(on) {
@@ -280,7 +286,7 @@
 
   function chips(r, ride) {
     const c = ride
-      ? [km(r.distance, 2), clock(r.moving) + ' moving', r.moving ? 'Average ' + ((r.distance / r.moving) * 3.6).toFixed(1) + ' km/h' : '', r.top ? 'Top ' + one(r.top * 3.6) + ' km/h' : '', r.predicted ? 'Predicted ' + clock(r.predicted) : '']
+      ? [km(r.distance, 2), clock(r.moving) + ' moving', r.moving ? 'Average ' + ((r.distance / r.moving) * 3.6).toFixed(1) + ' km/h' : '', r.laps?.length ? `${r.laps.length} lap${r.laps.length > 1 ? 's' : ''}` : '', r.top ? 'Top ' + one(r.top * 3.6) + ' km/h' : '', r.predicted ? 'Predicted ' + clock(r.predicted) : '']
       : [km(r.distance, 2), r.ascent != null ? Math.round(r.ascent) + ' m climb' : '', `${r.turns.length} turns`, r.green != null ? pc(r.green) + ' green' : '', r.water != null ? pc(r.water) + ' by water' : '', r.quiet != null ? pc(r.quiet) + ' quiet roads' : ''];
     return c.filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
   }
@@ -296,6 +302,12 @@
     $('results').hidden = !results.includes(item);
     if (!$('results').hidden) $('results').innerHTML = results.map((r, i) => `<button data-i="${i}" class="${r === item ? 'on' : ''}">${'ABC'[i]} · ${km(r.distance)}</button>`).join('');
     $('stats').innerHTML = chips(item, ride);
+    const laps = (ride && item.laps) || [];
+    $('lapList').innerHTML = laps.map((l, i) => {
+      const same = laps.filter((x) => x.line === l.line);
+      const top = same.length > 1 && l.seconds === Math.min(...same.map((x) => x.seconds));
+      return `<div class="${top ? 'best' : ''}"><b>Lap ${i + 1}</b><b>${lapClock(l.seconds)}</b><span>${km(l.distance, 2)} · ${one((l.distance / l.seconds) * 3.6)} km/h${top ? ' · Best' : ''}</span></div>`;
+    }).join('');
     $('graphNote').hidden = true;
     graph(ride ? [] : item.line.filter((p) => p.length > 2).map((p) => p[2]), '#CCF31F', 30);
     if (ride) call('load', { name: 'ride-' + item.id }).then((t) => {
@@ -557,7 +569,7 @@
   /* ---------- riding ---------- */
   async function startRide(route) {
     await call('rideStart', { route: route ? JSON.stringify({ line: route.line, turns: route.turns }) : null });
-    data.riding = { name: route?.name || 'Ride', predicted: route ? secondsAt(route.line, route.kmh || usual()) : null, line: route?.line || null, at: Date.now() };
+    data.riding = { name: route?.name || 'Ride', predicted: route ? secondsAt(route.line, route.kmh || usual()) : null, line: route?.line || null, at: Date.now(), gates: [] };
     save();
     shown = route ? { item: route, kind: 'route' } : null;
     rideScreen(true);
@@ -570,6 +582,8 @@
     $('gear').hidden = on;
     $('riding').hidden = !on;
     $('nav').hidden = !(on && data.riding?.line);
+    askingLap = false;
+    lap = null;
     if (on) {
       $('rNote').hidden = !data.riding?.line;
       $('rLeftBox').hidden = !data.riding?.line;
@@ -586,24 +600,69 @@
     $('rKm').textContent = (s.ridden / 1000).toFixed(2);
     $('rTime').textContent = clock(s.moving);
     $('rSpeed').textContent = (Math.max(0, s.speed) * 3.6).toFixed(0);
+    $('rMoving').textContent = s.paused ? 'paused' : 'moving';
+    $('riding').classList.toggle('paused', !!s.paused);
+    lap = s.lap || null;
+    showLap();
     $('rAvg').textContent = s.moving > 20 ? one((s.ridden / s.moving) * 3.6) : '–';
     if (s.left !== null) $('rLeft').textContent = (s.left / 1000).toFixed(1);
     if (!s.route) return;
-    let icon = 'straight', big = 'Follow the line', small = 'No more turns';
-    if (s.finished) [icon, big, small] = ['done', 'Route done', 'Tap Finish to save your ride'];
-    else if (!s.joined) [big, small] = ['Head to the route', 'Buzzes start when you reach it'];
-    else if (s.off) [icon, big, small] = ['off', 'Off route', 'Head back to the purple line'];
-    else if (s.next) {
-      const way = { left: 'Left', right: 'Right', straight: 'Straight on', uturn: 'Turn round' }[s.next.dir];
-      icon = s.next.dir;
-      big = s.next.in >= 1000 ? km(s.next.in) : Math.round(s.next.in / 10) * 10 + ' m';
-      small = way + (s.next.round ? ` at the roundabout${s.next.exit ? `, exit ${s.next.exit}` : ''}` : '') + (s.next.name ? (s.next.dir === 'straight' ? ', ' : ' onto ') + s.next.name : '');
-    }
+    const { icon, big, small } = s.say || Nav.say(s);
     $('nav').classList.toggle('off', !!s.off && !s.finished);
     $('navArrow').firstElementChild.setAttribute('d', ARROW[icon]);
     $('navIn').textContent = big;
     $('navName').textContent = small;
   }
+  /* ---------- timed laps ---------- */
+  const lapClock = (s) => { const n = Math.max(0, Math.round(s)); return clock(n); };
+  let lap = null, askingLap = false;
+  const gateNow = () => data.riding?.gates?.at(-1)?.ll || null;
+  function showLap() {
+    const on = !!gateNow();
+    $('lapAsk').hidden = on || askingLap;
+    $('lapWhere').hidden = on || !askingLap;
+    $('lapLast').hidden = !data.lastGate;
+    $('lapRun').hidden = !on;
+    if (!on) return;
+    const going = lap?.since != null;
+    $('lapTime').textContent = going ? lapClock(Date.now() / 1000 - lap.since) : 'Ready';
+    $('lapName').textContent = going ? `Lap ${lap.number}` : 'Starts when you cross the line. 3 buzzes';
+    $('lapBest').innerHTML = lap?.last != null ? `Last ${lapClock(lap.last)}<br>Best ${lapClock(lap.best)}` : '';
+  }
+  setInterval(() => { if (riding && lap?.since != null) showLap(); }, 500);
+  async function setGate(ll) {
+    try { await call('gate', { at: ll ? JSON.stringify(ll) : null }); } catch (e) { return toast(e?.message || String(e), true); }
+    askingLap = false;
+    lap = null;
+    // Kept with the time, so the laps can be worked out again from the recording.
+    (data.riding.gates ||= []).push({ ll, at: Date.now() / 1000 });
+    if (ll) data.lastGate = ll;
+    save(); showLap(); draw();
+  }
+  $('lapSet').onclick = () => { askingLap = true; showLap(); };
+  $('lapHere').onclick = () => (here ? setGate(here.ll) : toast('Still finding you. Try again in a moment.', true));
+  $('lapLast').onclick = () => setGate(data.lastGate);
+  $('lapMap').onclick = () => { setFollow(false); tapFor('Tap the road where the lap starts.', (ll) => setGate(ontoRoad(ll))); };
+  $('lapStop').onclick = () => {
+    if ($('lapStop').textContent !== 'Sure?') { $('lapStop').textContent = 'Sure?'; setTimeout(() => ($('lapStop').textContent = 'Stop'), 4000); return; }
+    $('lapStop').textContent = 'Stop';
+    setGate(null);
+  };
+  // A fingertip is wider than a road, so move the tap onto the nearest one.
+  function ontoRoad(ll) {
+    const at = map.project(ll), box = [[at.x - 26, at.y - 26], [at.x + 26, at.y + 26]];
+    let best = null;
+    for (const f of map.queryRenderedFeatures(box, { layers: ['major', 'mid', 'minor', 'path'] })) {
+      for (const line of f.geometry.type === 'LineString' ? [f.geometry.coordinates] : f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : []) {
+        for (let i = 1; i < line.length; i++) {
+          const o = L.offset(ll, line[i - 1], line[i]);
+          if (!best || o.d < best.d) best = { d: o.d, ll: [0, 1].map((k) => +(line[i - 1][k] + (line[i][k] - line[i - 1][k]) * o.t).toFixed(6)) };
+        }
+      }
+    }
+    return best ? best.ll : ll;
+  }
+
   $('go').onclick = () => task($('go'), 'Starting…', () => startRide(shown.item));
   $('free').onclick = () => task($('free'), 'Starting…', () => startRide(null));
   $('finish').onclick = () => {
@@ -622,10 +681,11 @@
   async function keepRide(text) {
     const pts = text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length >= 5 && p.every(Number.isFinite));
     const meta = data.riding || { name: 'Ride' };
-    const count = new Nav.Ride(null);
+    const count = new Nav.Ride(null), gates = [...(meta.gates || [])];
     let end = null;
     const track = [];
     for (const [lon, lat, ele, t, acc, v = -1] of pts) {
+      while (gates.length && t >= gates[0].at) count.setGate(gates.shift().ll);
       const before = count.ridden;
       end = count.fix(lon, lat, acc, v, t);
       if (!track.length || count.ridden > before) track.push([lon, lat, ele, t, v]);
@@ -638,7 +698,7 @@
       save(); show(null);
       return toast('Too short to save.', true);
     }
-    const ride = { id: id(), name: `${meta.name}, ${day(pts[0][3] * 1000)}`, date: pts[0][3] * 1000, distance: end.ridden, moving: end.moving, elapsed: end.elapsed, predicted: meta.predicted || null, top: Math.max(...speeds(track)), line: L.simplify(track, 8).map((p) => [p[0], p[1]]) };
+    const ride = { id: id(), name: `${meta.name}, ${day(pts[0][3] * 1000)}`, date: pts[0][3] * 1000, distance: end.ridden, moving: end.moving, elapsed: end.elapsed, predicted: meta.predicted || null, top: speeds(track).reduce((a, b) => Math.max(a, b), 0), laps: count.laps, line: L.simplify(track, 8).map((p) => [p[0], p[1]]) };
     // Keep the phone's copy unless both saves work.
     await call('save', { name: 'ride-' + ride.id, data: JSON.stringify(track) });
     data.rides.unshift(ride);
@@ -726,7 +786,7 @@
   function tapFor(text, then) { tapping = then; fold(true); toast(text, false, true); }
   map.on('click', (e) => {
     const ll = [+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)];
-    if (tapping) { const go = tapping; tapping = null; toast(''); fold(false); go(ll); return; }
+    if (tapping) { const go = tapping; tapping = null; toast(''); if (!riding) fold(false); go(ll); return; }
     if (tab === 'plan' && how === 'points' && !shown && !riding) {
       if (points.length >= 40) return toast("That's the most places for one route.", true);
       points.push(ll); countPoints(); draw();

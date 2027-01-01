@@ -126,6 +126,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         case "share": share(body, replyHandler)
         case "watch": ride.watch(ask: body["ask"] as? Bool ?? false, finish)
         case "rideStart": ride.start(route: body["route"] as? String, finish)
+        case "gate": finish(ride.gate(body["at"] as? String) ? nil : "Start a ride first.")
         case "rideStop": replyHandler(ride.stop(), nil)
         case "rideRecorded": replyHandler(ride.recorded(), nil)
         case "rideClear":

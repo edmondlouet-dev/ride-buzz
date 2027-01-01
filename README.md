@@ -4,7 +4,8 @@ A cycling route planner for iPhone that buzzes your turns, so the phone can stay
 
 - **Plan:** loops by distance, hills and scenery, training loops by time, sketch to route, or tap places
 - **Meet:** cafes, parks and stations that are a fair ride for two people
-- **Ride:** 1 buzz for right, 2 for left, 5 for off route. No buzz means carry on. Works with the phone locked
+- **Ride:** 1 buzz for right, 2 for left, 5 for off route. No buzz means carry on. Works with the phone locked, with a live card on the lock screen
+- **Laps:** set a start line mid-ride. Crossing it starts the timer, crossing it again ends the lap (3 buzzes)
 - **Rides:** a diary of what you recorded, with a calendar, your speed and pins
 
 ## Set up
