@@ -118,7 +118,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         return recorded()
     }
 
-    /// One reading per line: longitude, latitude, height, time in seconds, accuracy.
+    /// One reading per line: longitude, latitude, height, time in seconds, accuracy, speed in m/s (-1 if unknown).
     func recorded() -> String { (try? String(contentsOf: track, encoding: .utf8)) ?? "" }
 
     func clear() {
@@ -160,8 +160,8 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         guard riding else { return }
         for l in locations where l.horizontalAccuracy >= 0 && l.horizontalAccuracy < 50 && l.timestamp >= startedAt {
             let t = l.timestamp.timeIntervalSince1970
-            let line = String(format: "%.6f,%.6f,%.1f,%.1f,%.0f\n", locale: Locale(identifier: "en_US_POSIX"),
-                              l.coordinate.longitude, l.coordinate.latitude, l.altitude, t, l.horizontalAccuracy)
+            let line = String(format: "%.6f,%.6f,%.1f,%.1f,%.0f,%.2f\n", locale: Locale(identifier: "en_US_POSIX"),
+                              l.coordinate.longitude, l.coordinate.latitude, l.altitude, t, l.horizontalAccuracy, l.speed)
             try? file?.write(contentsOf: Data(line.utf8))
             guard let reply = script?.objectForKeyedSubscript("Nav")?.invokeMethod("fix", withArguments: [
                 l.coordinate.longitude, l.coordinate.latitude, l.horizontalAccuracy, l.speed, t,

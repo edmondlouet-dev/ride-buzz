@@ -149,7 +149,11 @@
     for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (need(m) > watts) hi = m; else lo = m; }
     return lo;
   }
-  // Seconds of riding at a steady power. wind = { speed m/s at 10 m, from degrees } or null.
+  // The effort that holds a speed on a flat, still road. Hills and wind then slow or speed up that same effort.
+  function effortFor(speed, mass) {
+    return (CRR * mass * 9.81 + 0.5 * AIR * CDA * speed * speed) * speed / 0.97;
+  }
+  // Seconds of riding at a steady effort in watts. wind = { speed m/s at 10 m, from degrees } or null.
   function seconds(line, watts, mass, wind) {
     const cum = along(line), total = cum[cum.length - 1], step = 100;
     const ele = [];
@@ -175,10 +179,11 @@
     }
     return s;
   }
-  function wattsFor(line, target, mass, wind) {
-    let lo = 20, hi = 600;
-    for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (seconds(line, m, mass, wind) > target) lo = m; else hi = m; }
-    return Math.round((lo + hi) / 2);
+  // The flat-road speed you'd need to finish in `target` seconds.
+  function paceFor(line, target, mass, wind) {
+    let lo = 2, hi = TOP;
+    for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (seconds(line, effortFor(m, mass), mass, wind) > target) lo = m; else hi = m; }
+    return (lo + hi) / 2;
   }
 
   // Lower is better. Hitting the target matters most, then doubling back, then the wishes.
@@ -216,6 +221,6 @@
     return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ride Buzz" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
   }
 
-  const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, speedFor, seconds, wattsFor, score, best, gpx, esc };
+  const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, speedFor, effortFor, seconds, paceFor, score, best, gpx, esc };
   if (typeof module !== 'undefined') module.exports = api; else root.L = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

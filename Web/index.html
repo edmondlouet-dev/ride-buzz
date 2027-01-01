@@ -36,7 +36,7 @@
           <div class="field"><label for="minIn">Time</label><span class="unit"><input id="minIn" type="text" inputmode="numeric" autocomplete="off" value="60"> min</span></div>
           <input type="range" id="min" min="15" max="180" step="5" value="60" aria-label="Minutes">
           <div class="seg named" id="zone"><span>Effort</span><button data-v="ut2" class="on">UT2</button><button data-v="ut1">UT1</button></div>
-          <p>Flat loops with few turns, sized to fill the time at <b id="zoneW"></b>.</p>
+          <p>Flat loops with few turns, sized to fill the time at about <b id="zoneW"></b>.</p>
         </div>
         <div class="seg named" id="scene"><span>Scenery</span><button data-v="any" class="on">Any</button><button data-v="green">Green</button><button data-v="water">Water</button></div>
         <button class="big" id="find">Find loops</button>
@@ -69,6 +69,8 @@
       <div class="row"><button class="big" id="free">Just record</button></div>
       <div class="row"><button class="mini" id="pinGo">Drop a pin</button><button class="mini" id="allRides">Show all rides</button></div>
       <div id="totals"></div>
+      <div class="month"><button class="mini" id="before" aria-label="Month before">‹</button><b id="monthName"></b><button class="mini" id="after" aria-label="Month after">›</button></div>
+      <div id="calendar"></div>
       <div id="rideList"></div>
     </div>
   </div>
@@ -77,8 +79,9 @@
     <div class="head"><h2 id="title"></h2><button class="mini" id="drop">Close</button></div>
     <div id="results" class="seg" hidden></div>
     <div id="stats" class="chips"></div>
-    <svg id="profile" viewBox="0 0 300 50" preserveAspectRatio="none" aria-label="Height along the route"></svg>
-    <div id="physics" class="physics"><span class="unit"><input id="tIn" type="text" inputmode="numeric" aria-label="Minutes"> min</span><i>at</i><span class="unit"><input id="wIn" type="text" inputmode="numeric" aria-label="Watts"> W</span><small id="windNote"></small></div>
+    <svg id="profile" viewBox="0 0 300 50" preserveAspectRatio="none" aria-label="Graph along the route"></svg>
+    <p id="graphNote" class="small" hidden>Your speed, start to finish</p>
+    <div id="physics" class="physics"><span class="unit"><input id="tIn" type="text" inputmode="numeric" aria-label="Minutes"> min</span><i>at</i><span class="unit"><input id="vIn" type="text" inputmode="decimal" aria-label="Usual speed"> km/h</span><small id="windNote"></small></div>
     <div class="row acts"><button class="big" id="go">Ride this</button><button class="mini" id="save">Save</button><button class="mini" id="gpx">Share</button><button class="mini" id="del">Delete</button></div>
   </div>
 
@@ -95,7 +98,7 @@
   <div><b id="navIn"></b><span id="navName"></span></div>
 </section>
 <section id="riding" class="stk" hidden>
-  <div class="nums"><div><b id="rKm"></b><span>km</span></div><div><b id="rTime"></b><span>moving</span></div><div><b id="rSpeed"></b><span>km/h</span></div><div id="rLeftBox"><b id="rLeft"></b><span>km left</span></div></div>
+  <div class="nums"><div><b id="rKm"></b><span>km</span></div><div><b id="rTime"></b><span>moving</span></div><div><b id="rSpeed"></b><span>km/h</span></div><div><b id="rAvg"></b><span>average</span></div><div id="rLeftBox"><b id="rLeft"></b><span>km left</span></div></div>
   <p id="rNote">Lock your phone and pocket it. <b>1 buzz</b> right, <b>2</b> left, <b>5</b> off route. No buzz: carry on.</p>
   <button class="big" id="finish">Finish ride</button>
 </section>
@@ -113,10 +116,9 @@
   <div class="grid">
     <label>You, kg<input id="kg" type="text" inputmode="numeric"></label>
     <label>Bike, kg<input id="bike" type="text" inputmode="decimal"></label>
-    <label>UT2 watts<input id="ut2" type="text" inputmode="numeric"></label>
-    <label>UT1 watts<input id="ut1" type="text" inputmode="numeric"></label>
+    <label>Usual km/h<input id="kmh" type="text" inputmode="decimal"></label>
   </div>
-  <p class="small">Used to predict your time. Use bike watts, not erg watts.</p>
+  <p class="small" id="speedNote"></p>
   <div class="row"><button class="mini" id="backup">Back up</button><label class="mini">Restore<input type="file" id="restore" accept=".json,application/json" hidden></label></div>
   <p class="small">Your key, home and rides stay on this phone. Routes come from openrouteservice, postcodes from postcodes.io and wind from Open-Meteo.</p>
 </dialog>

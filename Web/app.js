@@ -8,7 +8,7 @@
 
   const data = {
     key: '', keyOk: false, home: null, routes: [], rides: [], pins: [], places: [], seeded: 0, riding: null,
-    me: { kg: 75, bike: 9, ut2: 130, ut1: 170 },
+    me: { kg: 75, bike: 9, kmh: null },
   };
   let tab = 'plan', how = 'loop';
   let shown = null;         // { kind: 'route' | 'ride', item }
@@ -35,6 +35,15 @@
   const day = (ms) => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const mass = () => data.me.kg + data.me.bike;
+
+  // Your usual speed in km/h: what you typed, or else the average of your last few rides.
+  const START_KMH = 23;
+  const learnt = () => {
+    const r = data.rides.filter((x) => x.distance >= 3000 && x.moving > 0).slice(0, 5);
+    return r.length ? { rides: r.length, kmh: (r.reduce((s, x) => s + x.distance, 0) / r.reduce((s, x) => s + x.moving, 0)) * 3.6 } : null;
+  };
+  const usual = () => data.me.kmh || learnt()?.kmh || START_KMH;
+  const secondsAt = (line, kmh) => L.seconds(line, L.effortFor(kmh / 3.6, mass()), mass(), wind);
 
   async function task(button, label, work) {
     if (busy) return;
@@ -271,7 +280,7 @@
 
   function chips(r, ride) {
     const c = ride
-      ? [km(r.distance, 2), clock(r.moving) + ' moving', r.moving ? ((r.distance / r.moving) * 3.6).toFixed(1) + ' km/h' : '', r.predicted ? 'Predicted ' + clock(r.predicted) : '']
+      ? [km(r.distance, 2), clock(r.moving) + ' moving', r.moving ? 'Average ' + ((r.distance / r.moving) * 3.6).toFixed(1) + ' km/h' : '', r.top ? 'Top ' + one(r.top * 3.6) + ' km/h' : '', r.predicted ? 'Predicted ' + clock(r.predicted) : '']
       : [km(r.distance, 2), r.ascent != null ? Math.round(r.ascent) + ' m climb' : '', `${r.turns.length} turns`, r.green != null ? pc(r.green) + ' green' : '', r.water != null ? pc(r.water) + ' by water' : '', r.quiet != null ? pc(r.quiet) + ' quiet roads' : ''];
     return c.filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
   }
@@ -287,41 +296,54 @@
     $('results').hidden = !results.includes(item);
     if (!$('results').hidden) $('results').innerHTML = results.map((r, i) => `<button data-i="${i}" class="${r === item ? 'on' : ''}">${'ABC'[i]} · ${km(r.distance)}</button>`).join('');
     $('stats').innerHTML = chips(item, ride);
-    const ele = ride ? [] : item.line.filter((p) => p.length > 2).map((p) => p[2]);
-    $('profile').style.display = ele.length > 1 ? '' : 'none';
-    if (ele.length > 1) {
-      const lo = Math.min(...ele), span = Math.max(Math.max(...ele) - lo, 30), step = Math.max(1, Math.floor(ele.length / 300));
-      const pts = ele.filter((_, i) => i % step === 0).map((v, i, a) => `${((i / Math.max(a.length - 1, 1)) * 300).toFixed(1)},${(46 - ((v - lo) / span) * 42).toFixed(1)}`);
-      $('profile').innerHTML = `<polygon points="0,50 ${pts.join(' ')} 300,50" fill="#CCF31F" stroke="#1F1A4D" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
-    }
+    $('graphNote').hidden = true;
+    graph(ride ? [] : item.line.filter((p) => p.length > 2).map((p) => p[2]), '#CCF31F', 30);
+    if (ride) call('load', { name: 'ride-' + item.id }).then((t) => {
+      if (shown?.item !== item || !t) return;
+      graph(speeds(JSON.parse(t)).map((v) => v * 3.6), '#74DEF0', 10, 0);
+      $('graphNote').hidden = false;
+    }).catch(() => {});
     $('physics').hidden = ride;
     $('go').hidden = ride;
     $('save').hidden = ride || data.routes.includes(item);
     $('del').hidden = !(ride || data.routes.includes(item));
     $('del').textContent = 'Delete';
-    if (!ride) { $('wIn').value = item.watts || data.me.ut2; predict(); getWind(item.line[0]).then(() => shown?.item === item && predict()); }
+    if (!ride) { $('vIn').value = one(item.kmh || usual()); predict(); getWind(item.line[0]).then(() => shown?.item === item && predict()); }
     if (zoom) fit(item.line);
   }
+  // `least` stops small wobbles looking like mountains.
+  function graph(values, fill, least, floor) {
+    $('profile').style.display = values.length > 1 ? '' : 'none';
+    if (values.length < 2) return;
+    const lo = floor ?? Math.min(...values), span = Math.max(Math.max(...values) - lo, least), step = Math.max(1, Math.floor(values.length / 300));
+    const pts = values.filter((_, i) => i % step === 0).map((v, i, a) => `${((i / Math.max(a.length - 1, 1)) * 300).toFixed(1)},${(46 - ((v - lo) / span) * 42).toFixed(1)}`);
+    $('profile').innerHTML = `<polygon points="0,50 ${pts.join(' ')} 300,50" fill="${fill}" stroke="#1F1A4D" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
+  }
+  const one = (v) => (Math.round(v * 10) / 10).toFixed(1);
   function predict() {
-    const r = shown.item, w = clamp(num($('wIn').value) || data.me.ut2, 40, 600);
-    r.predicted = L.seconds(r.line, w, mass(), wind);
+    const r = shown.item, v = clamp(num($('vIn').value) || usual(), 8, 45);
+    r.predicted = secondsAt(r.line, v);
     $('tIn').value = Math.round(r.predicted / 60);
     windNote();
   }
   function windNote() {
     const from = wind && ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(wind.from / 45) % 8];
-    $('windNote').textContent = (wind ? `Wind ${Math.round(wind.speed * 3.6)} km/h from ${from}.` : 'No wind data, so still air.') + ' Stops not counted.';
+    $('windNote').textContent = `Your flat-road speed, then adjusted for hills${wind ? ` and a ${Math.round(wind.speed * 3.6)} km/h wind from the ${from}` : ''}. Stops not counted.`;
   }
-  $('wIn').onchange = () => { predict(); $('wIn').value = Math.round(clamp(num($('wIn').value) || data.me.ut2, 40, 600)); shown.item.watts = num($('wIn').value); };
+  $('vIn').onchange = () => {
+    const v = clamp(num($('vIn').value) || usual(), 8, 45);
+    $('vIn').value = one(v);
+    shown.item.kmh = v;
+    predict();
+  };
   $('tIn').onchange = () => {
-    const min = num($('tIn').value);
+    const min = num($('tIn').value), r = shown.item;
     if (!(min > 0)) return predict();
-    const w = L.wattsFor(shown.item.line, min * 60, mass(), wind);
-    if (w >= 595) { toast("That's faster than anyone could ride it.", true); return predict(); }
-    shown.item.watts = w;
-    $('wIn').value = w;
-    shown.item.predicted = L.seconds(shown.item.line, w, mass(), wind);
-    $('tIn').value = Math.round(shown.item.predicted / 60);
+    const v = L.paceFor(r.line, min * 60, mass(), wind) * 3.6;
+    if (v > 45) toast('That would need over 45 km/h.', true);
+    else if (v < 8) toast("That works out under 8 km/h.", true);
+    else { r.kmh = v; $('vIn').value = one(v); }
+    predict();
   };
   $('results').onclick = (e) => { const b = e.target.closest('button'); if (b) show(results[+b.dataset.i]); };
   $('drop').onclick = () => show(null);
@@ -373,18 +395,20 @@
   pairUp($('kmIn'), $('km'), 2, 100, 2);
   pairUp($('minIn'), $('min'), 15, 240, 0);
   seg('hills'); seg('scene'); seg('zone', () => zoneText());
-  const zoneText = () => ($('zoneW').textContent = data.me[picked('zone')] + ' W');
+  // UT1 is about 30% more effort than UT2, which is roughly 10% more speed on a bike.
+  const zoneKmh = () => usual() * (picked('zone') === 'ut1' ? 1.1 : 1);
+  const zoneText = () => ($('zoneW').textContent = one(zoneKmh()) + ' km/h');
 
   $('find').onclick = () => task($('find'), 'Finding loops…', async () => {
     document.activeElement?.blur();
     const train = how === 'train';
     const from = start ? start.ll : needHome();
-    const watts = data.me[picked('zone')];
+    const kmh = zoneKmh();
     const want = { scene: picked('scene'), hills: train ? 'flat' : picked('hills'), steady: train };
     if (train) {
       want.seconds = num($('minIn').value) * 60;
       await getWind(from);
-      want.distance = Math.min(100000, want.seconds * L.speedFor(watts, mass(), 0, 0));
+      want.distance = Math.min(100000, (want.seconds * kmh) / 3.6);
     } else want.distance = num($('kmIn').value) * 1000;
 
     const found = [];
@@ -393,7 +417,7 @@
       const batch = await Promise.allSettled(tries.map(async (t) => {
         const r = await directions([from], { round_trip: { ...t, length: Math.round(clamp(t.length, 500, 100000)) } }, 'Loop');
         r.ask = t;
-        if (train) { r.watts = watts; r.seconds = L.seconds(r.line, watts, mass(), wind); }
+        if (train) { r.kmh = kmh; r.seconds = secondsAt(r.line, kmh); }
         return r;
       }));
       const ok = batch.filter((b) => b.status === 'fulfilled').map((b) => b.value);
@@ -532,9 +556,8 @@
 
   /* ---------- riding ---------- */
   async function startRide(route) {
-    const watts = route && (route.watts || data.me.ut2);
     await call('rideStart', { route: route ? JSON.stringify({ line: route.line, turns: route.turns }) : null });
-    data.riding = { name: route?.name || 'Ride', predicted: route ? route.predicted || L.seconds(route.line, watts, mass(), wind) : null, line: route?.line || null, at: Date.now() };
+    data.riding = { name: route?.name || 'Ride', predicted: route ? secondsAt(route.line, route.kmh || usual()) : null, line: route?.line || null, at: Date.now() };
     save();
     shown = route ? { item: route, kind: 'route' } : null;
     rideScreen(true);
@@ -563,6 +586,7 @@
     $('rKm').textContent = (s.ridden / 1000).toFixed(2);
     $('rTime').textContent = clock(s.moving);
     $('rSpeed').textContent = (Math.max(0, s.speed) * 3.6).toFixed(0);
+    $('rAvg').textContent = s.moving > 20 ? one((s.ridden / s.moving) * 3.6) : '–';
     if (s.left !== null) $('rLeft').textContent = (s.left / 1000).toFixed(1);
     if (!s.route) return;
     let icon = 'straight', big = 'Follow the line', small = 'No more turns';
@@ -586,17 +610,25 @@
     if ($('finish').textContent !== 'Tap again to finish') { $('finish').textContent = 'Tap again to finish'; setTimeout(() => ($('finish').textContent = 'Finish ride'), 4000); return; }
     call('rideStop').then(keepRide).catch((e) => toast("Couldn't finish: " + (e?.message || e), true));
   };
+  // Speed at each point in m/s: the GPS's own reading, or worked out from the distance covered.
+  function speeds(track) {
+    const raw = track.map((p, i) => (p[4] >= 0 ? p[4] : i ? L.metres(track[i - 1], p) / Math.max(p[3] - track[i - 1][3], 1) : 0));
+    // Anything over 90 km/h is a GPS jump. Then take the middle of seven readings, so a blip can't become your top speed.
+    raw.forEach((v, i) => { if (v > 25) raw[i] = i ? raw[i - 1] : 0; });
+    return raw.map((_, i) => { const w = raw.slice(Math.max(0, i - 3), i + 4).sort((a, b) => a - b); return w[w.length >> 1]; });
+  }
+
   // Turns the phone's recording into a diary entry, then lets the phone forget its copy.
   async function keepRide(text) {
-    const pts = text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length === 5 && p.every(Number.isFinite));
+    const pts = text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length >= 5 && p.every(Number.isFinite));
     const meta = data.riding || { name: 'Ride' };
     const count = new Nav.Ride(null);
     let end = null;
     const track = [];
-    for (const [lon, lat, ele, t, acc] of pts) {
+    for (const [lon, lat, ele, t, acc, v = -1] of pts) {
       const before = count.ridden;
-      end = count.fix(lon, lat, acc, -1, t);
-      if (!track.length || count.ridden > before) track.push([lon, lat, ele, t]);
+      end = count.fix(lon, lat, acc, v, t);
+      if (!track.length || count.ridden > before) track.push([lon, lat, ele, t, v]);
     }
     data.riding = null;
     setFollow(false);
@@ -606,12 +638,15 @@
       save(); show(null);
       return toast('Too short to save.', true);
     }
-    const ride = { id: id(), name: `${meta.name}, ${day(pts[0][3] * 1000)}`, date: pts[0][3] * 1000, distance: end.ridden, moving: end.moving, elapsed: end.elapsed, predicted: meta.predicted || null, line: L.simplify(track, 8).map((p) => [p[0], p[1]]) };
+    const ride = { id: id(), name: `${meta.name}, ${day(pts[0][3] * 1000)}`, date: pts[0][3] * 1000, distance: end.ridden, moving: end.moving, elapsed: end.elapsed, predicted: meta.predicted || null, top: Math.max(...speeds(track)), line: L.simplify(track, 8).map((p) => [p[0], p[1]]) };
     // Keep the phone's copy unless both saves work.
     await call('save', { name: 'ride-' + ride.id, data: JSON.stringify(track) });
     data.rides.unshift(ride);
     await call('save', { data: JSON.stringify(data) });
     await call('rideClear');
+    month = new Date(new Date(ride.date).getFullYear(), new Date(ride.date).getMonth(), 1);
+    chosen = null;
+    zoneText();
     openTab('rides');
     show(ride, 'ride');
     toast('Ride saved.');
@@ -621,7 +656,7 @@
   let showAll = false;
   function lists() {
     $('savedList').innerHTML = data.routes.length ? data.routes.map((r, i) => `<button class="item" data-i="${i}"><b>${esc(r.name)}</b><small>${km(r.distance)}${r.ascent != null ? ` · ${Math.round(r.ascent)} m climb` : ''}</small></button>`).join('') : '<p>No saved routes yet. Find a loop, then tap Save.</p>';
-    $('rideList').innerHTML = data.rides.length ? data.rides.map((r, i) => `<button class="item" data-i="${i}"><b>${esc(r.name)}</b><small>${km(r.distance)} · ${clock(r.moving)}${r.moving ? ` · ${((r.distance / r.moving) * 3.6).toFixed(1)} km/h` : ''}</small></button>`).join('') : '<p>Your rides land here when you finish them.</p>';
+    calendar();
     const monday = new Date(); monday.setHours(0, 0, 0, 0); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
     const sum = (l) => l.reduce((s, r) => s + r.distance, 0);
     $('totals').innerHTML = `<div><b>${km(sum(data.rides.filter((r) => r.date >= monday)))}</b>this week</div><div><b>${km(sum(data.rides))}</b>${data.rides.length} ride${data.rides.length === 1 ? '' : 's'}</div>`;
@@ -630,7 +665,42 @@
     loaded.then(() => map.getSource('rides').setData(showAll ? { type: 'FeatureCollection', features: data.rides.map((r) => lineOf(r.line)) } : EMPTY));
   }
   $('savedList').onclick = (e) => { const b = e.target.closest('.item'); if (b) show(data.routes[+b.dataset.i]); };
-  $('rideList').onclick = (e) => { const b = e.target.closest('.item'); if (b) show(data.rides[+b.dataset.i], 'ride'); };
+  /* The diary's calendar: a month at a time, with each day's distance on it. */
+  let month = new Date(new Date().getFullYear(), new Date().getMonth(), 1), chosen = null;
+  const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+  function calendar() {
+    const y = month.getFullYear(), m = month.getMonth();
+    const inMonth = data.rides.filter((r) => { const d = new Date(r.date); return d.getFullYear() === y && d.getMonth() === m; });
+    $('monthName').textContent = month.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' });
+    const now = new Date();
+    $('after').disabled = y === now.getFullYear() && m === now.getMonth();
+    let html = ['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d) => `<i>${d}</i>`).join('') + '<u></u>'.repeat((month.getDay() + 6) % 7);
+    for (let d = 1; d <= new Date(y, m + 1, 0).getDate(); d++) {
+      const date = new Date(y, m, d), rides = inMonth.filter((r) => sameDay(r.date, date));
+      const far = rides.reduce((s, r) => s + r.distance, 0) / 1000;
+      const cls = [rides.length ? 'rode' : '', sameDay(date, now) ? 'today' : '', chosen && sameDay(date, chosen) ? 'on' : ''].join(' ');
+      html += rides.length ? `<button class="${cls}" data-d="${d}" aria-label="${d}, ${far.toFixed(1)} km">${d}<small>${far < 10 ? far.toFixed(1) : Math.round(far)}</small></button>` : `<span class="${cls}">${d}</span>`;
+    }
+    $('calendar').innerHTML = html;
+    const list = chosen ? inMonth.filter((r) => sameDay(r.date, chosen)) : inMonth;
+    $('rideList').innerHTML = list.length
+      ? list.map((r) => `<button class="item" data-id="${esc(r.id)}"><b>${esc(r.name)}</b><small>${km(r.distance)} · ${clock(r.moving)}${r.moving ? ` · ${one((r.distance / r.moving) * 3.6)} km/h` : ''}</small></button>`).join('')
+      : `<p>${data.rides.length ? 'No rides this month.' : 'Your rides land here when you finish them.'}</p>`;
+  }
+  const turnMonth = (by) => { month = new Date(month.getFullYear(), month.getMonth() + by, 1); chosen = null; calendar(); };
+  $('before').onclick = () => turnMonth(-1);
+  $('after').onclick = () => turnMonth(1);
+  $('calendar').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const date = new Date(month.getFullYear(), month.getMonth(), +b.dataset.d);
+    const rides = data.rides.filter((r) => sameDay(r.date, date));
+    // One ride opens straight away. Several are listed, and a second tap shows the month again.
+    if (rides.length === 1) return show(rides[0], 'ride');
+    chosen = chosen && sameDay(chosen, date) ? null : date;
+    calendar();
+  };
+  $('rideList').onclick = (e) => { const b = e.target.closest('.item'); if (b) show(data.rides.find((r) => r.id === b.dataset.id), 'ride'); };
   $('allRides').onclick = () => {
     if (!data.rides.length) return toast('No rides yet.');
     showAll = !showAll;
@@ -700,10 +770,15 @@
     else if (data.keyOk) state('keyState', '✓ Key works', 'ok');
     else state('keyState', 'Not checked yet. Tap Check.');
     if (data.home) state('homeState', `✓ Home set${data.homeName ? ': ' + data.homeName : ''}`, 'ok'); else state('homeState', 'Home is not set yet.');
+    const l = learnt();
+    $('kmh').placeholder = one(l?.kmh || START_KMH);
+    $('speedNote').textContent = data.me.kmh ? 'Using the speed you typed. Clear it to learn from your rides.'
+      : l ? `Learnt from your last ${l.rides > 1 ? l.rides + ' rides' : 'ride'}. Type a speed to override it.`
+      : `Starts at ${START_KMH} km/h, then learns from your rides.`;
   }
   function openSettings() {
     $('key').value = data.key;
-    for (const k of ['kg', 'bike', 'ut2', 'ut1']) $(k).value = data.me[k];
+    for (const k of ['kg', 'bike', 'kmh']) $(k).value = data.me[k] ?? '';
     $('hits').innerHTML = '';
     settingsText();
     if (!$('settings').open) $('settings').showModal();
@@ -746,8 +821,13 @@
   $('search').onkeydown = (e) => { if (e.key === 'Enter') $('searchGo').click(); };
   $('friend').onkeydown = (e) => { if (e.key === 'Enter') $('friendGo').click(); };
   $('homeMap').onclick = () => { $('settings').close(); tapFor('Tap your front door on the map.', (ll) => { setHome(ll, 'picked on the map'); toast('Home set.'); }); };
-  const LIMITS = { kg: [30, 150], bike: [5, 30], ut2: [40, 500], ut1: [40, 500] };
-  for (const k of Object.keys(LIMITS)) $(k).onchange = () => { data.me[k] = clamp(num($(k).value) || data.me[k], ...LIMITS[k]); $(k).value = data.me[k]; save(); zoneText(); };
+  const LIMITS = { kg: [30, 150], bike: [5, 30], kmh: [8, 45] };
+  for (const k of Object.keys(LIMITS)) $(k).onchange = () => { 
+    const v = num($(k).value);
+    data.me[k] = v ? clamp(v, ...LIMITS[k]) : k === 'kmh' ? null : data.me[k];
+    $(k).value = data.me[k] ?? '';
+    save(); settingsText(); zoneText();
+  };
   $('gear').onclick = openSettings;
   $('done').onclick = () => $('settings').close();
 
@@ -786,7 +866,7 @@
     if (!native) return toast('Open this inside the Ride Buzz app.', true, true);
     try {
       const stored = await call('load');
-      if (stored) { const { me, ...rest } = JSON.parse(stored); Object.assign(data, rest); Object.assign(data.me, me); }
+      if (stored) { const { me, ...rest } = JSON.parse(stored); Object.assign(data, rest); for (const k of ['kg', 'bike', 'kmh']) if (me?.[k]) data.me[k] = me[k]; }
     } catch (e) { return toast("Couldn't read your saved routes. Close the app and open it again.", true, true); }
     // Routes from the first version have no usable turns.
     data.routes.forEach((r) => (r.turns = (r.turns || []).filter((t) => t.dir)));
