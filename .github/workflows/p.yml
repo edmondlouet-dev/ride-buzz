@@ -1,0 +1,12 @@
+name: Card preview
+on: push
+permissions:
+  contents: read
+jobs:
+  p:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+      - run: swiftc -parse-as-library p.swift -o p && ./p
+      - uses: actions/upload-artifact@v7
+        with: {name: card, path: card.png}
