@@ -59,7 +59,7 @@ private struct LapClock: View {
     let s: RideAttributes.ContentState
     var body: some View {
         if let from = s.lapFrom {
-            Text(timerInterval: from...from.addingTimeInterval(8 * 3600), countsDown: false)
+            Text(clock(Int(Date().timeIntervalSince(from))))
                 .monospacedDigit().multilineTextAlignment(.trailing)
         } else {
             Text("Ready")
@@ -105,7 +105,7 @@ private struct Numbers: View {
                     if s.paused {
                         Text(clock(s.moving))
                     } else {
-                        Text(timerInterval: s.movingFrom...s.movingFrom.addingTimeInterval(12 * 3600), countsDown: false)
+                        Text(clock(Int(Date().timeIntervalSince(s.movingFrom))))
                     }
                 }.font(.system(size: 20, weight: .heavy, design: .rounded)).monospacedDigit().multilineTextAlignment(.center)
                 Text(s.paused ? "paused" : "moving").font(.system(size: 12, weight: .bold, design: .rounded))
@@ -133,7 +133,8 @@ private struct Numbers: View {
  var pause = lap; pause.paused = true; pause.speed = 0; pause.lapFrom = nil; pause.lastLap = nil
  var off = turn; off.icon = "off"; off.big = "Off route"; off.small = "Head back to the purple line"; off.offRoute = true
  let v = VStack(spacing: 14) { ForEach(Array([turn, both, lap, pause, off].enumerated()), id: \.offset) { _, s in LockCard(s: s).frame(width: 365).background(s.offRoute ? pink : cream).clipShape(RoundedRectangle(cornerRadius: 24)) } }.padding(20).background(Color.gray).environment(\.colorScheme, .light)
- let r = ImageRenderer(content: v); r.scale = 2
- let rep = NSBitmapImageRep(cgImage: r.cgImage!)
+ let host = NSHostingView(rootView: v); host.frame = NSRect(origin: .zero, size: host.fittingSize)
+ let win = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false); win.contentView = host; host.layoutSubtreeIfNeeded()
+ let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds)!; host.cacheDisplay(in: host.bounds, to: rep)
  try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: "card.png"))
 } }
