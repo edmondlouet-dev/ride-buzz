@@ -1,80 +1,159 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const ORS = 'https://api.openrouteservice.org';
+  const all = (sel, el = document) => [...el.querySelectorAll(sel)];
+  const HEIGIT = 'https://api.heigit.org';
   const native = window.webkit?.messageHandlers?.app;
-  const call = (msg) => native.postMessage(msg);
+  const call = (type, more) => native.postMessage({ type, ...more });
+  const { esc } = L;
 
-  const data = { key: '', home: null, routes: [] };
-  let mode = 'loop', current = null, results = [], points = [], drawing = false, pickingHome = false, busy = false, here = null;
+  const data = {
+    key: '', keyOk: false, home: null, routes: [], rides: [], pins: [], places: [], seeded: 0, riding: null,
+    me: { kg: 75, bike: 9, ut2: 130, ut1: 170 },
+  };
+  let tab = 'plan', how = 'loop';
+  let shown = null;         // { kind: 'route' | 'ride', item }
+  let results = [], points = [], start = null, mate = null, spots = [];
+  let tapping = null;       // what the next tap on the map is for
+  let busy = false, wind = null, riding = false, follow = false, here = null, facing = null;
 
-  /* ---------- storage ---------- */
-  const save = () => call({ type: 'save', data: JSON.stringify(data) }).catch(() => toast("Couldn't save to the phone."));
-
+  /* ---------- saving, messages, small helpers ---------- */
+  const save = () => call('save', { data: JSON.stringify(data) }).catch(() => toast("Couldn't save to the phone.", true));
   let toastTimer;
-  function toast(text, stay) {
+  function toast(text, bad, stay) {
     const t = $('toast');
     t.textContent = text;
     t.hidden = !text;
+    t.classList.toggle('bad', !!bad);
     clearTimeout(toastTimer);
-    if (!stay) toastTimer = setTimeout(() => (t.hidden = true), 5000);
+    if (!stay) toastTimer = setTimeout(() => (t.hidden = true), bad ? 7000 : 3500);
   }
+  const num = (v) => parseFloat(String(v).replace(',', '.'));
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const km = (m, d = 1) => (m / 1000).toFixed(d) + ' km';
+  const pc = (v) => Math.round(v * 100) + '%';
+  const clock = (s) => { const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}` : `${m}:${String(Math.floor(s % 60)).padStart(2, '0')}`; };
+  const day = (ms) => new Date(ms).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  const id = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const mass = () => data.me.kg + data.me.bike;
+
+  async function task(button, label, work) {
+    if (busy) return;
+    busy = true;
+    const old = button.textContent;
+    button.textContent = label;
+    button.disabled = true;
+    try { await work(); } catch (e) { toast(e?.message || String(e), true); }
+    busy = false;
+    button.textContent = old;
+    button.disabled = false;
+  }
+  function seg(el, change) {
+    $(el).onclick = (e) => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      all('button', $(el)).forEach((x) => x.classList.toggle('on', x === b));
+      change?.(b.dataset.v);
+    };
+  }
+  const picked = (el) => $(el).querySelector('.on').dataset.v;
 
   /* ---------- openrouteservice ---------- */
-  async function ors(path, body) {
-    if (!data.key) { openSettings(); throw new Error('Add your openrouteservice key first.'); }
-    const res = await call({ type: 'api', url: ORS + path, key: data.key, body: body ? JSON.stringify(body) : null });
+  async function ors(path, body, key = data.key) {
+    if (!key) { openSettings(); throw new Error('Add your openrouteservice key first.'); }
+    let res;
+    try { res = await call('api', { url: HEIGIT + path, key, body: body ? JSON.stringify(body) : null }); }
+    catch (e) { throw new Error("Can't reach openrouteservice. Check your signal."); }
     let json = null;
     try { json = JSON.parse(res.text); } catch (e) { /* handled below */ }
-    if (res.status === 401 || res.status === 403) throw new Error('openrouteservice rejected the key. Check it in settings.');
-    if (res.status === 429) throw new Error('Too many requests. Wait a minute and try again.');
-    if (res.status !== 200 || !json) throw new Error(json?.error?.message || (typeof json?.error === 'string' ? json.error : 'Routing failed (' + res.status + ').'));
-    return json;
+    if (res.status === 200 && json) return json;
+    const err = new Error(problem(res.status, json));
+    err.status = res.status;
+    throw err;
+  }
+  function problem(status, json) {
+    const code = json?.error?.code;
+    if (status === 401 || status === 403) return 'openrouteservice refused the key. Check it in settings.';
+    if (status === 429) return 'Too many requests. Wait a minute and try again.';
+    if (code === 2010) return "One of the places isn't near a road. Move it and try again.";
+    if (code === 2009) return 'No cycling route connects those places.';
+    if (code === 2004) return 'That route is too long for openrouteservice.';
+    const said = json?.error?.message || (typeof json?.error === 'string' ? json.error : '');
+    return `Routing failed (${status})${said ? ': ' + said : '.'}`;
   }
 
   async function directions(coords, options, name) {
     const body = { coordinates: coords, elevation: true, instructions: true, extra_info: ['waytype'] };
     if (options) body.options = options; else body.radiuses = coords.map(() => 600);
-    const json = await ors('/v2/directions/cycling-road/geojson', body);
-    const f = json.features[0], line = f.geometry.coordinates;
+    const f = (await ors('/openrouteservice/v2/directions/cycling-road/geojson', body)).features[0];
+    const line = f.geometry.coordinates.map((p) => [+p[0].toFixed(6), +p[1].toFixed(6), ...(p.length > 2 ? [Math.round(p[2] * 10) / 10] : [])]);
     return {
-      name,
-      line,
+      name, line,
       distance: f.properties.summary?.distance ?? L.length(line),
-      ascent: f.properties.ascent ?? 0,
+      ascent: f.properties.ascent ?? null,
       overlap: L.overlap(line),
       quiet: L.quiet(line, f.properties.extras?.waytypes?.values),
-      // Turns are kept for ride mode's buzzes.
-      turns: (f.properties.segments || []).flatMap((s) => s.steps || []).map((s) => ({ type: s.type, at: s.way_points[0], name: s.name })),
+      turns: L.turns((f.properties.segments || []).flatMap((s) => s.steps || []), line),
     };
   }
 
-  /* ---------- scenery from map tiles ---------- */
+  const POSTCODE = /^[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}$/i;
+  // Returns [{ label, ll }]. Postcodes need no key; anything else uses openrouteservice's search.
+  async function findPlace(q) {
+    q = q.trim();
+    if (!q) return [];
+    if (POSTCODE.test(q)) {
+      let res;
+      try { res = await fetch('https://api.postcodes.io/postcodes/' + encodeURIComponent(q.replace(/\s/g, ''))); }
+      catch (e) { throw new Error("Can't look up postcodes. Check your signal."); }
+      if (res.status === 404) throw new Error("That postcode doesn't exist.");
+      const r = (await res.json()).result;
+      if (!r?.longitude) throw new Error("Couldn't find that postcode.");
+      return [{ label: r.postcode, ll: [r.longitude, r.latitude] }];
+    }
+    const near = data.home ? `&focus.point.lon=${data.home[0]}&focus.point.lat=${data.home[1]}` : '';
+    const json = await ors('/pelias/v1/search?boundary.country=GB&size=4&text=' + encodeURIComponent(q) + near);
+    return (json.features || []).map((f) => ({ label: f.properties.label, ll: f.geometry.coordinates }));
+  }
+
+  /* ---------- wind ---------- */
+  async function getWind(ll) {
+    if (wind && Date.now() - wind.when < 30 * 60000) return wind;
+    try {
+      const res = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${ll[1].toFixed(1)}&longitude=${ll[0].toFixed(1)}&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms`);
+      const c = (await res.json()).current;
+      if (Number.isFinite(c?.wind_speed_10m)) wind = { speed: c.wind_speed_10m, from: c.wind_direction_10m, when: Date.now() };
+    } catch (e) { /* predictions just leave the wind out */ }
+    return wind;
+  }
+
+  /* ---------- scenery and places, read from the map tiles ---------- */
   let template = null;
   const tiles = new Map();
-  async function tile(x, y) {
-    const key = x + '/' + y;
-    if (!tiles.has(key)) {
-      tiles.set(key, (async () => {
+  function tile(z, x, y, read) {
+    const k = `${z}/${x}/${y}`;
+    if (!tiles.has(k)) {
+      tiles.set(k, (async () => {
         template ||= (await (await fetch('https://tiles.openfreemap.org/planet')).json()).tiles[0];
-        const res = await fetch(template.replace('{z}', 13).replace('{x}', x).replace('{y}', y));
+        const res = await fetch(template.replace('{z}', z).replace('{x}', x).replace('{y}', y));
         if (!res.ok) throw new Error('tile ' + res.status);
-        const vt = new VT.VectorTile(new VT.Pbf(await res.arrayBuffer()));
-        const read = (layer, keep) => {
-          const l = vt.layers[layer], out = [];
-          for (let i = 0; l && i < l.length; i++) {
-            const f = l.feature(i);
-            if (keep(f.properties)) out.push({ area: f.type === 3, rings: f.loadGeometry(), extent: l.extent });
-          }
-          return out;
-        };
-        return {
-          green: [...read('park', () => true), ...read('landcover', (p) => p.class === 'wood' || p.class === 'grass')],
-          water: [...read('water', (p) => p.class !== 'swimming_pool'), ...read('waterway', (p) => p.class === 'river' || p.class === 'canal')],
-        };
-      })().catch((e) => { tiles.delete(key); throw e; }));
+        return read(new VT.VectorTile(new VT.Pbf(await res.arrayBuffer())));
+      })().catch((e) => { tiles.delete(k); throw e; }));
     }
-    return tiles.get(key);
+    return tiles.get(k);
   }
+  const toTile = ([lon, lat], z) => [((lon + 180) / 360) * 2 ** z, ((1 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / Math.PI) / 2) * 2 ** z];
+  function shapes(vt, layer, keep) {
+    const l = vt.layers[layer], out = [];
+    for (let i = 0; l && i < l.length; i++) {
+      const f = l.feature(i);
+      if (keep(f.properties)) out.push({ area: f.type === 3, rings: f.loadGeometry(), extent: l.extent });
+    }
+    return out;
+  }
+  const land = (vt) => ({
+    green: [...shapes(vt, 'park', () => true), ...shapes(vt, 'landcover', (p) => p.class === 'wood' || p.class === 'grass')],
+    water: [...shapes(vt, 'water', (p) => p.class !== 'swimming_pool'), ...shapes(vt, 'waterway', (p) => p.class === 'river' || p.class === 'canal')],
+  });
 
   // Is the point inside an area, or within `near` tile units of its edge?
   function touches(features, fx, fy, near) {
@@ -93,13 +172,11 @@
     }
     return false;
   }
-
   async function scenery(route) {
     let n = 0, green = 0, water = 0;
-    for (const [lon, lat] of L.sample(route.line, 200)) {
-      const X = ((lon + 180) / 360) * 8192;
-      const Y = ((1 - Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360)) / Math.PI) / 2) * 8192;
-      const t = await tile(Math.floor(X), Math.floor(Y));
+    for (const p of L.sample(route.line, 200)) {
+      const [X, Y] = toTile(p, 13);
+      const t = await tile(13, Math.floor(X), Math.floor(Y), land);
       n++;
       // At London's latitude a z13 tile is about 3 km, so 100 units is roughly 75 m.
       if (touches(t.green, X % 1, Y % 1, 60)) green++;
@@ -110,346 +187,631 @@
   }
 
   /* ---------- map ---------- */
-  const C = { land: '#F3FAC8', park: '#DCF09A', wood: '#C6E77C', water: '#74DEF0', ink: '#1F1A4D', road: '#FFC629', route: '#7C5CFF' };
-  const W = (a, b, c) => ['interpolate', ['exponential', 1.6], ['zoom'], 10, a, 13, b, 16, c];
-  const cls = (...v) => ['in', ['get', 'class'], ['literal', v]];
-  const src = (id, type, layer, more) => ({ id, type, source: 'osm', 'source-layer': layer, ...more });
-  const round = { 'line-cap': 'round', 'line-join': 'round' };
-  const road = (id, classes, casing, fill, colour, min) => [
-    src(id + '-c', 'line', 'transportation', { filter: cls(...classes), minzoom: min, layout: round, paint: { 'line-color': C.ink, 'line-width': W(...casing) } }),
-    src(id, 'line', 'transportation', { filter: cls(...classes), minzoom: min, layout: round, paint: { 'line-color': colour, 'line-width': W(...fill) } }),
-  ];
-  const halo = { 'text-color': C.ink, 'text-halo-color': '#fff', 'text-halo-width': 2 };
-  const text = (more) => ({ 'text-font': ['Noto Sans Bold'], 'text-field': ['coalesce', ['get', 'name:latin'], ['get', 'name']], ...more });
-  const roadNames = (id, classes, min, size) => src(id, 'symbol', 'transportation_name', {
-    filter: cls(...classes), minzoom: min, paint: halo,
-    layout: text({ 'symbol-placement': 'line', 'text-size': size, 'symbol-spacing': 260 }),
-  });
-  const empty = { type: 'FeatureCollection', features: [] };
-  const style = {
-    version: 8,
-    glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
-    sources: {
-      osm: { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenStreetMap · OpenMapTiles · OpenFreeMap' },
-      route: { type: 'geojson', data: empty },
-    },
-    layers: [
-      { id: 'bg', type: 'background', paint: { 'background-color': C.land } },
-      src('grass', 'fill', 'landcover', { paint: { 'fill-color': ['match', ['get', 'class'], 'wood', C.wood, C.park] } }),
-      src('park', 'fill', 'park', { paint: { 'fill-color': C.park, 'fill-opacity': 0.75 } }),
-      src('water', 'fill', 'water', { paint: { 'fill-color': C.water } }),
-      src('water-ink', 'line', 'water', { paint: { 'line-color': C.ink, 'line-width': W(0.5, 1.5, 3) } }),
-      src('stream', 'line', 'waterway', { filter: cls('stream', 'ditch', 'drain'), paint: { 'line-color': '#2FC3EC', 'line-width': W(0.6, 1.4, 3) } }),
-      src('rail', 'line', 'transportation', { filter: cls('rail'), minzoom: 11, paint: { 'line-color': '#8C88AD', 'line-width': 1.2, 'line-dasharray': [3, 2] } }),
-      ...road('minor', ['minor', 'service'], [1, 2.5, 11], [0.4, 1.2, 8], '#fff', 12.5),
-      src('path', 'line', 'transportation', { filter: cls('path', 'track'), minzoom: 12.5, paint: { 'line-color': '#2E9E3E', 'line-width': W(0.6, 1.2, 2.6), 'line-dasharray': [2, 1.5] } }),
-      ...road('mid', ['secondary', 'tertiary'], [1.4, 4, 15], [0.6, 2.4, 11.5], '#fff', 9),
-      ...road('major', ['motorway', 'trunk', 'primary'], [2.4, 5.5, 18], [1.2, 3.4, 14], C.road, 5),
-      { id: 'route-c', type: 'line', source: 'route', layout: round, paint: { 'line-color': C.ink, 'line-width': W(6, 9, 15), 'line-opacity': 0.9 } },
-      { id: 'route', type: 'line', source: 'route', layout: round, paint: { 'line-color': C.route, 'line-width': W(3.5, 5.5, 10) } },
-      { id: 'arrows', type: 'symbol', source: 'route', layout: { 'symbol-placement': 'line', 'symbol-spacing': 90, 'text-field': '>', 'text-font': ['Noto Sans Bold'], 'text-size': 15, 'text-keep-upright': false, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } },
-      roadNames('names-major', ['motorway', 'trunk', 'primary'], 11, 13),
-      roadNames('names-mid', ['secondary', 'tertiary'], 12, 12.5),
-      roadNames('names-minor', ['minor', 'service', 'path', 'track'], 14, 12),
-      src('refs', 'symbol', 'transportation_name', { filter: ['all', cls('motorway', 'trunk', 'primary'), ['has', 'ref']], minzoom: 10, paint: { 'text-color': C.ink, 'text-halo-color': C.road, 'text-halo-width': 3 }, layout: text({ 'text-field': ['get', 'ref'], 'symbol-placement': 'line', 'text-rotation-alignment': 'viewport', 'text-size': 12, 'symbol-spacing': 400 }) }),
-      src('water-name', 'symbol', 'water_name', { paint: halo, layout: text({ 'text-size': 13 }) }),
-      src('river-name', 'symbol', 'waterway', { filter: cls('river'), minzoom: 11, paint: halo, layout: text({ 'symbol-placement': 'line', 'text-size': 13, 'symbol-spacing': 350 }) }),
-      src('poi', 'symbol', 'poi', { filter: cls('railway', 'park', 'cafe', 'bicycle', 'toilets', 'drinking_water'), minzoom: 14, paint: halo, layout: text({ 'text-size': 11.5, 'text-field': ['coalesce', ['get', 'name'], ['match', ['get', 'class'], 'toilets', 'Toilets', 'drinking_water', 'Water tap', '']] }) }),
-      src('places', 'symbol', 'place', { filter: cls('city', 'town', 'village', 'suburb'), maxzoom: 15.5, paint: halo, layout: text({ 'text-size': ['match', ['get', 'class'], 'city', 18, 'town', 16, 14], 'text-padding': 6 }) }),
-    ],
-  };
-
-  const map = new maplibregl.Map({ container: 'map', style, center: [-0.24, 51.47], zoom: 12, dragRotate: false, pitchWithRotate: false, attributionControl: false, preserveDrawingBuffer: false });
+  const map = new maplibregl.Map({ container: 'map', style: window.STYLE, center: [-0.24, 51.47], zoom: 12, dragRotate: false, pitchWithRotate: false, attributionControl: false });
   map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-left');
   map.touchZoomRotate.disableRotation();
   window.testMap = map;
   const loaded = new Promise((r) => map.on('load', r));
-  // The map credit starts open and would sit under the buttons: start it closed.
+  // The credit starts open and would sit under the buttons: start it closed.
   loaded.then(() => document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show'));
+  const far = () => document.body.classList.toggle('far', map.getZoom() < 11.5);
+  map.on('zoom', far);
+  map.on('dragstart', () => setFollow(false));
 
-  let markers = [];
-  function pin(ll, label, extra) {
+  const ICON = {
+    home: '<svg viewBox="0 0 24 24"><path d="M4 11.5 12 5l8 6.5V19H4z"/></svg>',
+    star: '<svg viewBox="0 0 34 34"><rect x="2" y="2" width="30" height="30" rx="9" fill="#FFD23F" stroke="#1F1A4D" stroke-width="3"/><path d="M17 8.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z" fill="#fff" stroke="#1F1A4D" stroke-width="2"/></svg>',
+    note: '<svg viewBox="0 0 40 52"><path d="M20 47.5S4.5 31 4.5 18.5a15.5 15.5 0 0 1 31 0C35.5 31 20 47.5 20 47.5z" fill="#F05BB2" stroke="#1F1A4D" stroke-width="3"/><circle cx="20" cy="18.5" r="5.8" fill="#fff" stroke="#1F1A4D" stroke-width="2.5"/></svg>',
+  };
+  function marker(ll, cls, html, opts) {
     const el = document.createElement('div');
-    el.className = 'pin' + (extra ? ' ' + extra : '');
-    el.textContent = label;
-    markers.push(new maplibregl.Marker({ element: el }).setLngLat(ll).addTo(map));
+    el.className = cls;
+    el.innerHTML = html;
+    return new maplibregl.Marker({ element: el, ...opts }).setLngLat(ll).addTo(map);
   }
-  async function draw() {
+  let markers = [];
+  function draw() {
     markers.forEach((m) => m.remove());
     markers = [];
-    if (data.home) pin(data.home, 'Home');
-    if (mode === 'points') points.forEach((p, i) => pin(p, String(i + 1), 'pt'));
-    await loaded;
-    map.getSource('route').setData(current ? { type: 'Feature', geometry: { type: 'LineString', coordinates: current.line.map((p) => [p[0], p[1]]) } } : empty);
-  }
-
-  /* ---------- route detail ---------- */
-  const km = (m) => (m / 1000).toFixed(1) + ' km';
-  const pc = (v) => Math.round(v * 100) + '%';
-  function facts(r) {
-    return [km(r.distance), Math.round(r.ascent) + ' m climb', r.green != null && pc(r.green) + ' green', r.water != null && pc(r.water) + ' by water', r.quiet != null && pc(r.quiet) + ' quiet roads'].filter(Boolean).join(' · ');
-  }
-  function show(route, fit = true) {
-    current = route;
-    $('detail').hidden = !route;
-    draw();
-    // Fold the controls away so the route and its details have room.
-    fold(!!route);
-    $('results').hidden = !results.includes(route);
-    if (!route) return;
-    $('stats').textContent = facts(route);
-    const ele = route.line.filter((p) => p.length > 2).map((p) => p[2]);
-    if (ele.length > 1) {
-      const lo = Math.min(...ele), span = Math.max(Math.max(...ele) - lo, 30);
-      const step = Math.max(1, Math.floor(ele.length / 300));
-      const pts = ele.filter((_, i) => i % step === 0).map((v, i, a) => `${(i / Math.max(a.length - 1, 1)) * 300},${56 - ((v - lo) / span) * 50}`);
-      $('profile').innerHTML = `<polygon points="0,60 ${pts.join(' ')} 300,60" fill="#CCF31F" stroke="#1F1A4D" stroke-width="1.5"/>`;
-    } else $('profile').innerHTML = '';
-    if (fit) {
-      const b = new maplibregl.LngLatBounds();
-      route.line.forEach((p) => b.extend([p[0], p[1]]));
-      const bottom = Math.min($('panel').offsetHeight + 30, window.innerHeight * 0.6);
-      map.fitBounds(b, { padding: { top: 60, left: 30, right: 70, bottom }, duration: 500 });
+    for (const p of data.places) markers.push(marker(p.ll, 'lm', `${ICON.star}<b>${esc(p.name)}</b>`, { anchor: 'top', offset: [0, -14] }));
+    for (const p of data.pins) {
+      const m = marker(p.ll, 'note', ICON.note, { anchor: 'bottom' });
+      m.setPopup(new maplibregl.Popup({ offset: 40, closeButton: false }).setHTML(`${esc(p.text)}<br><small>${esc(day(p.date))}</small>`));
+      markers.push(m);
     }
+    if (data.home) markers.push(marker(data.home, 'home', ICON.home));
+    if (mate && tab === 'meet') markers.push(marker(mate.ll, 'pt mate', 'F'));
+    if (tab === 'meet') spots.forEach((s, i) => markers.push(marker(s.ll, 'pt', 'ABC'[i])));
+    if (tab === 'plan' && how === 'points') points.forEach((p, i) => markers.push(marker(p, 'pt', String(i + 1))));
+    far();
+    loaded.then(() => map.getSource('route').setData(shown ? lineOf(shown.item.line) : EMPTY));
+  }
+  const EMPTY = { type: 'FeatureCollection', features: [] };
+  const lineOf = (line) => ({ type: 'Feature', geometry: { type: 'LineString', coordinates: line.map((p) => [p[0], p[1]]) } });
+  const topInset = () => parseFloat(getComputedStyle($('haze')).height) || 0;
+  function fit(pts) {
+    const b = new maplibregl.LngLatBounds();
+    pts.forEach((p) => b.extend([p[0], p[1]]));
+    const room = window.innerHeight - topInset();
+    map.fitBounds(b, { padding: { top: topInset() + 30, left: 34, right: 74, bottom: Math.min((riding ? $('riding') : $('panel')).offsetHeight + 46, room * 0.74) }, duration: 500, maxZoom: 16 });
   }
 
-  function fold(on) {
-    $('panel').classList.toggle('folded', on);
-    $('fold').textContent = on ? '▴' : '▾';
-  }
-
-  function needHome() {
-    if (data.home) return data.home;
-    toast('Set your home first, in settings.');
-    openSettings();
-    return null;
-  }
-
-  async function task(button, label, work) {
-    if (busy) return;
-    busy = true;
-    const old = button.textContent;
-    button.textContent = label;
-    button.disabled = true;
-    try { await work(); } catch (e) { toast(e.message || 'Something went wrong.'); }
-    busy = false;
-    button.textContent = old;
-    button.disabled = false;
-  }
-
-  /* ---------- loops ---------- */
-  const picked = (id) => $(id).querySelector('.on').dataset.v;
-  $('find').onclick = () => task($('find'), 'Finding loops…', async () => {
-    const home = needHome();
-    if (!home) return;
-    const want = { distance: $('km').value * 1000, hills: picked('hills'), scene: picked('scene') };
-    const found = [];
-    let problem = null, stretch = 1.15;
-    // Two rounds: the second asks for a corrected length, as the first is often long or short.
-    for (const count of [4, 4]) {
-      const batch = await Promise.allSettled(Array.from({ length: count }, () =>
-        directions([home], { round_trip: { length: Math.round(want.distance / stretch), points: 3 + Math.floor(Math.random() * 3), seed: Math.floor(Math.random() * 100000) } }, 'Loop')));
-      const ok = batch.filter((b) => b.status === 'fulfilled').map((b) => b.value);
-      problem = batch.find((b) => b.status === 'rejected')?.reason || problem;
-      if (!ok.length) break;
-      stretch *= ok.reduce((s, r) => s + r.distance, 0) / ok.length / want.distance;
-      stretch = Math.max(0.7, Math.min(2, stretch));
-      found.push(...ok);
+  /* ---------- where you are, and which way you face ---------- */
+  function showHere() {
+    if (!here) return;
+    if (!here.marker) {
+      here.marker = marker(here.ll, 'me', '<div class="cone"><svg viewBox="0 0 64 64"><path d="M32 32 15 4Q32-4 49 4z" fill="#F05BB2" fill-opacity=".6"/></svg></div>');
+      here.marker.getElement().style.zIndex = 5;
     }
-    if (!found.length) throw problem || new Error('No loops found.');
-    try { for (const r of found) await scenery(r); } catch (e) { found.forEach((r) => { delete r.green; delete r.water; }); toast("Couldn't check scenery, so loops ignore it."); }
-    results = L.best(found, want);
-    results.forEach((r, i) => (r.name = `${Math.round(r.distance / 1000)} km loop ${'ABC'[i]}`));
-    listResults(0);
-    show(results[0]);
-  });
-  function listResults(on) {
-    $('results').innerHTML = results.map((r, i) => `<button class="card${i === on ? ' on' : ''}" data-i="${i}">${'ABC'[i]} · ${km(r.distance)}</button>`).join('');
+    here.marker.setLngLat(here.ll);
+    const cone = here.marker.getElement().querySelector('.cone');
+    cone.style.opacity = facing === null ? 0 : 1;
+    if (facing !== null) cone.style.transform = `rotate(${facing}deg)`;
+    if (follow) map.easeTo({ center: here.ll, zoom: Math.max(map.getZoom(), 15.5), duration: 400, offset: [0, riding ? -60 : -110] });
   }
-  $('results').onclick = (e) => {
-    const c = e.target.closest('.card');
-    if (!c) return;
-    listResults(+c.dataset.i);
-    show(results[+c.dataset.i]);
+  function setFollow(on) {
+    follow = on;
+    $('me').classList.toggle('on', on);
+    if (on) showHere();
+  }
+  $('me').onclick = async () => {
+    try { await call('watch', { ask: true }); } catch (e) { return toast(e?.message || String(e), true); }
+    setFollow(!follow);
+    if (follow && !here) toast('Finding you…');
+  };
+  window.fromApp = (m) => {
+    if (m.type === 'here') { here = { ...here, ll: [m.lon, m.lat] }; showHere(); }
+    if (m.type === 'facing') { facing = m.deg; showHere(); }
+    if (m.type === 'ride') showRide(JSON.parse(m.state));
   };
 
-  /* ---------- through chosen places ---------- */
-  async function through(list, closeAtHome, name) {
-    let coords = list.map((p) => [p[0], p[1]]);
-    if (closeAtHome) {
-      const home = needHome();
-      if (!home) return false;
-      coords = [home, ...coords, home];
+  /* ---------- a route or a ride, in the panel ---------- */
+  function fold(on) { $('panel').classList.toggle('folded', on); }
+  $('grab').onclick = () => fold(!$('panel').classList.contains('folded'));
+
+  function chips(r, ride) {
+    const c = ride
+      ? [km(r.distance, 2), clock(r.moving) + ' moving', r.moving ? ((r.distance / r.moving) * 3.6).toFixed(1) + ' km/h' : '', r.predicted ? 'Predicted ' + clock(r.predicted) : '']
+      : [km(r.distance, 2), r.ascent != null ? Math.round(r.ascent) + ' m climb' : '', `${r.turns.length} turns`, r.green != null ? pc(r.green) + ' green' : '', r.water != null ? pc(r.water) + ' by water' : '', r.quiet != null ? pc(r.quiet) + ' quiet roads' : ''];
+    return c.filter(Boolean).map((x) => `<span>${esc(x)}</span>`).join('');
+  }
+  function show(item, kind = 'route', zoom = true) {
+    shown = item ? { item, kind } : null;
+    $('detail').hidden = !item;
+    $('body').hidden = !!item;
+    fold(false);
+    draw();
+    if (!item) return;
+    const ride = kind === 'ride';
+    $('title').textContent = item.name;
+    $('results').hidden = !results.includes(item);
+    if (!$('results').hidden) $('results').innerHTML = results.map((r, i) => `<button data-i="${i}" class="${r === item ? 'on' : ''}">${'ABC'[i]} · ${km(r.distance)}</button>`).join('');
+    $('stats').innerHTML = chips(item, ride);
+    const ele = ride ? [] : item.line.filter((p) => p.length > 2).map((p) => p[2]);
+    $('profile').style.display = ele.length > 1 ? '' : 'none';
+    if (ele.length > 1) {
+      const lo = Math.min(...ele), span = Math.max(Math.max(...ele) - lo, 30), step = Math.max(1, Math.floor(ele.length / 300));
+      const pts = ele.filter((_, i) => i % step === 0).map((v, i, a) => `${((i / Math.max(a.length - 1, 1)) * 300).toFixed(1)},${(46 - ((v - lo) / span) * 42).toFixed(1)}`);
+      $('profile').innerHTML = `<polygon points="0,50 ${pts.join(' ')} 300,50" fill="#CCF31F" stroke="#1F1A4D" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`;
     }
+    $('physics').hidden = ride;
+    $('go').hidden = ride;
+    $('save').hidden = ride || data.routes.includes(item);
+    $('del').hidden = !(ride || data.routes.includes(item));
+    $('del').textContent = 'Delete';
+    if (!ride) { $('wIn').value = item.watts || data.me.ut2; predict(); getWind(item.line[0]).then(() => shown?.item === item && predict()); }
+    if (zoom) fit(item.line);
+  }
+  function predict() {
+    const r = shown.item, w = clamp(num($('wIn').value) || data.me.ut2, 40, 600);
+    r.predicted = L.seconds(r.line, w, mass(), wind);
+    $('tIn').value = Math.round(r.predicted / 60);
+    windNote();
+  }
+  function windNote() {
+    const from = wind && ['north', 'north-east', 'east', 'south-east', 'south', 'south-west', 'west', 'north-west'][Math.round(wind.from / 45) % 8];
+    $('windNote').textContent = (wind ? `Wind ${Math.round(wind.speed * 3.6)} km/h from ${from}.` : 'No wind data, so still air.') + ' Stops not counted.';
+  }
+  $('wIn').onchange = () => { predict(); $('wIn').value = Math.round(clamp(num($('wIn').value) || data.me.ut2, 40, 600)); shown.item.watts = num($('wIn').value); };
+  $('tIn').onchange = () => {
+    const min = num($('tIn').value);
+    if (!(min > 0)) return predict();
+    const w = L.wattsFor(shown.item.line, min * 60, mass(), wind);
+    if (w >= 595) { toast("That's faster than anyone could ride it.", true); return predict(); }
+    shown.item.watts = w;
+    $('wIn').value = w;
+    shown.item.predicted = L.seconds(shown.item.line, w, mass(), wind);
+    $('tIn').value = Math.round(shown.item.predicted / 60);
+  };
+  $('results').onclick = (e) => { const b = e.target.closest('button'); if (b) show(results[+b.dataset.i]); };
+  $('drop').onclick = () => show(null);
+  $('save').onclick = () => { shown.item.id = id(); data.routes.unshift(shown.item); save(); show(shown.item, 'route', false); toast('Saved.'); };
+  $('del').onclick = () => {
+    // Two taps, so one stray tap can't delete anything.
+    if ($('del').textContent !== 'Sure?') return ($('del').textContent = 'Sure?');
+    const { item, kind } = shown;
+    const list = kind === 'ride' ? data.rides : data.routes;
+    list.splice(list.indexOf(item), 1);
+    if (kind === 'ride') call('delete', { name: 'ride-' + item.id });
+    save();
+    show(null);
+    lists();
+    toast('Deleted.');
+  };
+  const share = (more) => call('share', more).catch((e) => toast("Couldn't share that.", true));
+  $('gpx').onclick = async () => {
+    const { item, kind } = shown;
+    let line = item.line;
+    if (kind === 'ride') {
+      try { line = JSON.parse(await call('load', { name: 'ride-' + item.id })); } catch (e) { /* the simplified line still works */ }
+    }
+    share({ name: item.name.replace(/[^\w -]/g, '') + '.gpx', text: L.gpx({ name: item.name, line }) });
+  };
+
+  /* ---------- planning ---------- */
+  function needHome() {
+    if (data.home) return data.home;
+    openSettings();
+    throw new Error('Set your home first.');
+  }
+  function setStart(s) {
+    start = s;
+    $('from').hidden = !s;
+    if (s) $('from').querySelector('span').textContent = 'From ' + s.name;
+  }
+  $('fromX').onclick = () => setStart(null);
+
+  function pairUp(box, slider, lo, hi, places) {
+    slider.oninput = () => (box.value = slider.value);
+    box.onfocus = () => setTimeout(() => box.select(), 0);
+    box.onchange = () => {
+      const v = clamp(num(box.value) || +slider.value, lo, hi);
+      box.value = +v.toFixed(places);
+      slider.value = v;
+    };
+  }
+  pairUp($('kmIn'), $('km'), 2, 100, 2);
+  pairUp($('minIn'), $('min'), 15, 240, 0);
+  seg('hills'); seg('scene'); seg('zone', () => zoneText());
+  const zoneText = () => ($('zoneW').textContent = data.me[picked('zone')] + ' W');
+
+  $('find').onclick = () => task($('find'), 'Finding loops…', async () => {
+    document.activeElement?.blur();
+    const train = how === 'train';
+    const from = start ? start.ll : needHome();
+    const watts = data.me[picked('zone')];
+    const want = { scene: picked('scene'), hills: train ? 'flat' : picked('hills'), steady: train };
+    if (train) {
+      want.seconds = num($('minIn').value) * 60;
+      await getWind(from);
+      want.distance = Math.min(100000, want.seconds * L.speedFor(watts, mass(), 0, 0));
+    } else want.distance = num($('kmIn').value) * 1000;
+
+    const found = [];
+    let failed = null;
+    const attempt = async (tries) => {
+      const batch = await Promise.allSettled(tries.map(async (t) => {
+        const r = await directions([from], { round_trip: { ...t, length: Math.round(clamp(t.length, 500, 100000)) } }, 'Loop');
+        r.ask = t;
+        if (train) { r.watts = watts; r.seconds = L.seconds(r.line, watts, mass(), wind); }
+        return r;
+      }));
+      const ok = batch.filter((b) => b.status === 'fulfilled').map((b) => b.value);
+      failed = batch.find((b) => b.status === 'rejected')?.reason || failed;
+      found.push(...ok);
+      return ok;
+    };
+    // The service only aims roughly at a length. Ask for the same loops again, corrected, to close in on the target.
+    const fix = (r) => ({ ...r.ask, length: r.ask.length * clamp(train ? want.seconds / r.seconds : want.distance / r.distance, 0.5, 2) });
+    const first = await attempt([3, 4, 5, 3].map((points) => ({ length: want.distance, points, seed: Math.floor(Math.random() * 90000) })));
+    if (!first.length) throw failed || new Error('No loops found.');
+    const second = await attempt(first.map(fix));
+    await attempt(L.best(second.length ? second : first, want).map(fix));
+
+    try { for (const r of found) await scenery(r); } catch (e) { found.forEach((r) => { delete r.green; delete r.water; }); if (want.scene !== 'any') toast("Couldn't check scenery, so these ignore it.", true); }
+    if (tab !== 'plan') openTab('plan');
+    results = L.best(found, want);
+    results.forEach((r, i) => { r.name = train ? `${Math.round(want.seconds / 60)} min ${picked('zone').toUpperCase()} loop ${'ABC'[i]}` : `${+(r.distance / 1000).toFixed(1)} km loop ${'ABC'[i]}`; delete r.ask; });
+    show(results[0]);
+  });
+
+  async function through(list, homeBothEnds, name) {
+    let coords = list.map((p) => [p[0], p[1]]);
+    if (homeBothEnds) { const home = needHome(); coords = [home, ...coords, home]; }
     if (coords.length < 2) throw new Error('Add at least two places, or start at home.');
     const route = await directions(coords, null, name);
     try { await scenery(route); } catch (e) { /* the route is still good without it */ }
+    if (tab !== 'plan') openTab('plan');
     show(route);
-    return true;
   }
+  const countPoints = () => ($('ptCount').textContent = points.length ? `${points.length} place${points.length > 1 ? 's' : ''}` : '');
+  $('undo').onclick = () => { points.pop(); countPoints(); draw(); };
+  $('clearPts').onclick = () => { points = []; countPoints(); draw(); };
   $('ptGo').onclick = () => task($('ptGo'), 'Routing…', async () => {
     if (!points.length) throw new Error('Tap the map to add a place first.');
     await through(points, $('ptHome').checked, 'My route');
   });
-  $('undo').onclick = () => { points.pop(); countPoints(); draw(); };
-  $('clearPts').onclick = () => { points = []; countPoints(); show(null); };
-  const countPoints = () => ($('ptCount').textContent = points.length ? points.length + ' places' : '');
 
-  /* ---------- sketching ---------- */
-  let stroke = [];
+  let stroke = [], finger = null;
   function sketching(on) {
-    drawing = on;
+    finger = null;
     $('pad').hidden = !on;
-    $('pad').innerHTML = '<svg><polyline fill="none" stroke="#F05BB2" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    $('pad').innerHTML = '<svg><polyline stroke="#F05BB2" style="stroke-width:7"/></svg>';
     $('panel').hidden = on;
-    if (on) toast('Draw your route with one finger.', true); else toast('');
+    $('side').hidden = on;
+    toast(on ? 'Draw your route with one finger.' : '', false, on);
   }
-  $('drawGo').onclick = () => { if ($('drawHome').checked && !needHome()) return; show(null); sketching(true); };
-  let active = null;
-  $('pad').addEventListener('pointerdown', (e) => { if (active !== null) return; active = e.pointerId; stroke = [[e.clientX, e.clientY]]; $('pad').setPointerCapture(e.pointerId); });
+  $('drawGo').onclick = () => { try { if ($('drawHome').checked) needHome(); sketching(true); } catch (e) { toast(e.message, true); } };
+  $('pad').addEventListener('pointerdown', (e) => { if (finger !== null) return; finger = e.pointerId; stroke = [[e.clientX, e.clientY]]; $('pad').setPointerCapture(finger); });
   $('pad').addEventListener('pointermove', (e) => {
-    if (e.pointerId !== active) return;
+    if (e.pointerId !== finger) return;
     stroke.push([e.clientX, e.clientY]);
     $('pad').querySelector('polyline').setAttribute('points', stroke.map((p) => p.join(',')).join(' '));
   });
-  $('pad').addEventListener('pointercancel', () => { active = null; sketching(false); });
+  $('pad').addEventListener('pointercancel', () => sketching(false));
   $('pad').addEventListener('pointerup', (e) => {
-    if (e.pointerId !== active) return;
-    active = null;
+    if (e.pointerId !== finger) return;
     const line = stroke.map((p) => { const ll = map.unproject(p); return [ll.lng, ll.lat]; });
     sketching(false);
-    const closeAtHome = $('drawHome').checked;
-    // Home takes two of the places.
-    const pts = L.waypoints(line, closeAtHome ? 14 : 16);
-    if (pts.length < 2) return toast('That was too short. Try a longer line.');
-    task($('drawGo'), 'Snapping to roads…', async () => { await through(pts, closeAtHome, 'Sketched route'); });
+    const home = $('drawHome').checked;
+    const pts = L.waypoints(line, home ? 14 : 16);
+    if (pts.length < 2) return toast('That was too short. Try a longer line.', true);
+    task($('drawGo'), 'Snapping to roads…', () => through(pts, home, 'Sketched route'));
   });
 
-  /* ---------- saved ---------- */
-  function listSaved() {
-    $('savedList').innerHTML = data.routes.length
-      ? data.routes.map((r, i) => `<div class="saved"><button class="card" data-i="${i}">${L.esc(r.name)}<small>${km(r.distance)} · ${Math.round(r.ascent)} m climb</small></button><button class="mini" data-del="${i}">Delete</button></div>`).join('')
-      : '<p>Nothing saved yet.</p>';
+  /* ---------- meeting a friend ---------- */
+  function hitList(box, hits, choose) {
+    box.innerHTML = hits.length ? hits.map((h, i) => `<button class="item" data-i="${i}">${esc(h.label)}</button>`).join('') : '<p>No matches. Try tapping the map instead.</p>';
+    box.onclick = (e) => { const b = e.target.closest('.item'); if (b) { box.innerHTML = ''; choose(hits[+b.dataset.i]); } };
   }
-  let armed = null;
-  $('savedList').onclick = (e) => {
-    const del = e.target.closest('[data-del]');
-    if (del) {
-      // Two taps, so one stray tap can't delete a route.
-      if (armed !== del) { armed = del; del.textContent = 'Sure?'; return; }
-      data.routes.splice(+del.dataset.del, 1);
-      save();
-      return listSaved();
+  function setMate(p) {
+    mate = { ll: p.ll, label: p.label };
+    spots = [];
+    $('spots').innerHTML = '';
+    $('friend').value = p.label;
+    draw();
+    fit([p.ll, ...(data.home ? [data.home] : [])]);
+  }
+  $('friendGo').onclick = () => task($('friendGo'), '…', async () => {
+    document.activeElement?.blur();
+    const hits = await findPlace($('friend').value);
+    if (hits.length === 1) { $('friendHits').innerHTML = ''; setMate(hits[0]); } else hitList($('friendHits'), hits, setMate);
+  });
+  $('friendMap').onclick = () => tapFor('Tap where your friend starts.', (ll) => setMate({ ll, label: 'Spot on the map' }));
+
+  const KINDS = { cafe: 'Cafe', park: 'Park', railway: 'Station' };
+  const poi = (vt) => {
+    const l = vt.layers.poi, out = [];
+    for (let i = 0; l && i < l.length; i++) {
+      const f = l.feature(i), p = f.properties;
+      if (!p.name || !KINDS[p.class]) continue;
+      const g = f.loadGeometry()[0][0];
+      out.push({ name: p.name, kind: KINDS[p.class], x: g.x / l.extent, y: g.y / l.extent });
     }
-    const c = e.target.closest('.card');
-    if (c) show(data.routes[+c.dataset.i]);
+    return out;
   };
-  $('save').onclick = () => {
-    if (!current) return;
-    if (data.routes.includes(current)) return toast('Already saved.');
-    const date = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-    current.name = current.name + ', ' + date;
-    data.routes.unshift(current);
+  $('fair').onclick = () => task($('fair'), 'Comparing rides…', async () => {
+    const home = needHome();
+    if (!mate) throw new Error('Add where your friend starts first.');
+    // Look around the halfway point of the ride between you, not the straight line.
+    const between = await directions([home, mate.ll], null, '');
+    const cum = L.along(between.line), mid = L.pointAt(between.line, cum, cum[cum.length - 1] / 2);
+    const [X, Y] = toTile(mid, 14).map(Math.floor);
+    const spotsNear = [];
+    await Promise.all([-1, 0, 1].flatMap((dx) => [-1, 0, 1].map(async (dy) => {
+      for (const p of await tile(14, X + dx, Y + dy, poi)) {
+        const n = Math.PI * (1 - (2 * (Y + dy + p.y)) / 16384);
+        spotsNear.push({ name: p.name, kind: p.kind, ll: [((X + dx + p.x) / 16384) * 360 - 180, (Math.atan(Math.sinh(n)) * 180) / Math.PI] });
+      }
+    })));
+    for (const p of data.places) spotsNear.push({ name: p.name, kind: 'Landmark', ll: p.ll });
+    const seen = new Set();
+    const list = spotsNear.map((s) => ({ ...s, d: L.metres(mid, s.ll) })).filter((s) => s.d < 2500).sort((a, b) => a.d - b.d)
+      .filter((s) => !seen.has(s.name) && seen.add(s.name)).slice(0, 25);
+    if (!list.length) throw new Error('No cafes, parks or stations near halfway.');
+    const m = await ors('/openrouteservice/v2/matrix/cycling-road', {
+      locations: [home, mate.ll, ...list.map((s) => s.ll)], sources: [0, 1], destinations: list.map((_, i) => i + 2), metrics: ['duration'],
+    });
+    spots = [];
+    const ranked = list.map((s, i) => ({ ...s, you: m.durations[0][i], them: m.durations[1][i] })).filter((s) => s.you != null && s.them != null)
+      .sort((a, b) => Math.max(a.you, a.them) + 1.5 * Math.abs(a.you - a.them) - Math.max(b.you, b.them) - 1.5 * Math.abs(b.you - b.them));
+    for (const s of ranked) { if (spots.length < 3 && spots.every((o) => L.metres(o.ll, s.ll) > 300)) spots.push(s); }
+    if (!spots.length) throw new Error("Couldn't find a spot you can both ride to.");
+    $('spots').innerHTML = spots.map((s, i) => `<div class="item"><b>${'ABC'[i]} · ${esc(s.name)}</b><small>${s.kind} · you ${Math.round(s.you / 60)} min, friend ${Math.round(s.them / 60)} min</small><div class="row"><button class="mini go" data-a="ride" data-i="${i}">Ride there</button><button class="mini" data-a="loop" data-i="${i}">Loop from it</button><button class="mini" data-a="share" data-i="${i}">Share</button></div></div>`).join('');
+    draw();
+    fit([home, mate.ll, ...spots.map((s) => s.ll)]);
+  });
+  $('spots').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    const s = spots[+b.dataset.i];
+    if (b.dataset.a === 'ride') task(b, 'Routing…', async () => show(await directions([needHome(), s.ll], null, 'To ' + s.name)));
+    if (b.dataset.a === 'loop') { setStart(s); openTab('plan'); openHow('loop'); }
+    if (b.dataset.a === 'share') share({ text: `Meet at ${s.name}? About ${Math.round(s.them / 60)} min ride for you, ${Math.round(s.you / 60)} for me. https://maps.apple.com/?ll=${s.ll[1].toFixed(5)},${s.ll[0].toFixed(5)}&q=${encodeURIComponent(s.name)}` });
+  };
+
+  /* ---------- riding ---------- */
+  async function startRide(route) {
+    const watts = route && (route.watts || data.me.ut2);
+    await call('rideStart', { route: route ? JSON.stringify({ line: route.line, turns: route.turns }) : null });
+    data.riding = { name: route?.name || 'Ride', predicted: route ? route.predicted || L.seconds(route.line, watts, mass(), wind) : null, line: route?.line || null, at: Date.now() };
     save();
-    listSaved();
-    toast('Saved.');
+    shown = route ? { item: route, kind: 'route' } : null;
+    rideScreen(true);
+    draw();
+    setFollow(true);
+  }
+  function rideScreen(on) {
+    riding = on;
+    $('panel').hidden = on;
+    $('gear').hidden = on;
+    $('riding').hidden = !on;
+    $('nav').hidden = !(on && data.riding?.line);
+    if (on) {
+      $('rNote').hidden = !data.riding?.line;
+      $('rLeftBox').hidden = !data.riding?.line;
+      $('finish').textContent = 'Finish ride';
+      showRide({ ridden: 0, moving: 0, speed: 0, left: data.riding?.line ? L.length(data.riding.line) : null, route: !!data.riding?.line, joined: false });
+    }
+  }
+  const ARROW = {
+    left: 'M19 20v-6a4 4 0 0 0-4-4H5m5-5-5 5 5 5', right: 'M5 20v-6a4 4 0 0 1 4-4h10m-5-5 5 5-5 5',
+    straight: 'M12 21V4m-6 6 6-6 6 6', uturn: 'M18 20v-9a5 5 0 0 0-10 0v8m-4-4 4 4 4-4', off: 'M12 4v9m0 5v.5', done: 'm5 12 5 5 9-10',
   };
-  const share = (name, body) => call({ type: 'share', name, text: body }).catch(() => toast("Couldn't share the file."));
-  $('gpx').onclick = () => current && share(current.name.replace(/[^\w -]/g, '') + '.gpx', L.gpx(current));
-  $('drop').onclick = () => show(null);
+  function showRide(s) {
+    if (!riding) return;
+    $('rKm').textContent = (s.ridden / 1000).toFixed(2);
+    $('rTime').textContent = clock(s.moving);
+    $('rSpeed').textContent = (Math.max(0, s.speed) * 3.6).toFixed(0);
+    if (s.left !== null) $('rLeft').textContent = (s.left / 1000).toFixed(1);
+    if (!s.route) return;
+    let icon = 'straight', big = 'Follow the line', small = 'No more turns';
+    if (s.finished) [icon, big, small] = ['done', 'Route done', 'Tap Finish to save your ride'];
+    else if (!s.joined) [big, small] = ['Head to the route', 'Buzzes start when you reach it'];
+    else if (s.off) [icon, big, small] = ['off', 'Off route', 'Head back to the purple line'];
+    else if (s.next) {
+      const way = { left: 'Left', right: 'Right', straight: 'Straight on', uturn: 'Turn round' }[s.next.dir];
+      icon = s.next.dir;
+      big = s.next.in >= 1000 ? km(s.next.in) : Math.round(s.next.in / 10) * 10 + ' m';
+      small = way + (s.next.round ? ` at the roundabout${s.next.exit ? `, exit ${s.next.exit}` : ''}` : '') + (s.next.name ? (s.next.dir === 'straight' ? ', ' : ' onto ') + s.next.name : '');
+    }
+    $('nav').classList.toggle('off', !!s.off && !s.finished);
+    $('navArrow').firstElementChild.setAttribute('d', ARROW[icon]);
+    $('navIn').textContent = big;
+    $('navName').textContent = small;
+  }
+  $('go').onclick = () => task($('go'), 'Starting…', () => startRide(shown.item));
+  $('free').onclick = () => task($('free'), 'Starting…', () => startRide(null));
+  $('finish').onclick = () => {
+    if ($('finish').textContent !== 'Tap again to finish') { $('finish').textContent = 'Tap again to finish'; setTimeout(() => ($('finish').textContent = 'Finish ride'), 4000); return; }
+    call('rideStop').then(keepRide).catch((e) => toast("Couldn't finish: " + (e?.message || e), true));
+  };
+  // Turns the phone's recording into a diary entry, then lets the phone forget its copy.
+  async function keepRide(text) {
+    const pts = text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length === 5 && p.every(Number.isFinite));
+    const meta = data.riding || { name: 'Ride' };
+    const count = new Nav.Ride(null);
+    let end = null;
+    const track = [];
+    for (const [lon, lat, ele, t, acc] of pts) {
+      const before = count.ridden;
+      end = count.fix(lon, lat, acc, -1, t);
+      if (!track.length || count.ridden > before) track.push([lon, lat, ele, t]);
+    }
+    data.riding = null;
+    setFollow(false);
+    rideScreen(false);
+    if (!end || end.ridden < 100) {
+      await call('rideClear');
+      save(); show(null);
+      return toast('Too short to save.', true);
+    }
+    const ride = { id: id(), name: `${meta.name}, ${day(pts[0][3] * 1000)}`, date: pts[0][3] * 1000, distance: end.ridden, moving: end.moving, elapsed: end.elapsed, predicted: meta.predicted || null, line: L.simplify(track, 8).map((p) => [p[0], p[1]]) };
+    // Keep the phone's copy unless both saves work.
+    await call('save', { name: 'ride-' + ride.id, data: JSON.stringify(track) });
+    data.rides.unshift(ride);
+    await call('save', { data: JSON.stringify(data) });
+    await call('rideClear');
+    openTab('rides');
+    show(ride, 'ride');
+    toast('Ride saved.');
+  }
+
+  /* ---------- lists ---------- */
+  let showAll = false;
+  function lists() {
+    $('savedList').innerHTML = data.routes.length ? data.routes.map((r, i) => `<button class="item" data-i="${i}"><b>${esc(r.name)}</b><small>${km(r.distance)}${r.ascent != null ? ` · ${Math.round(r.ascent)} m climb` : ''}</small></button>`).join('') : '<p>No saved routes yet. Find a loop, then tap Save.</p>';
+    $('rideList').innerHTML = data.rides.length ? data.rides.map((r, i) => `<button class="item" data-i="${i}"><b>${esc(r.name)}</b><small>${km(r.distance)} · ${clock(r.moving)}${r.moving ? ` · ${((r.distance / r.moving) * 3.6).toFixed(1)} km/h` : ''}</small></button>`).join('') : '<p>Your rides land here when you finish them.</p>';
+    const monday = new Date(); monday.setHours(0, 0, 0, 0); monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+    const sum = (l) => l.reduce((s, r) => s + r.distance, 0);
+    $('totals').innerHTML = `<div><b>${km(sum(data.rides.filter((r) => r.date >= monday)))}</b>this week</div><div><b>${km(sum(data.rides))}</b>${data.rides.length} ride${data.rides.length === 1 ? '' : 's'}</div>`;
+    $('allRides').textContent = showAll ? 'Hide all rides' : 'Show all rides';
+    $('allRides').classList.toggle('on', showAll);
+    loaded.then(() => map.getSource('rides').setData(showAll ? { type: 'FeatureCollection', features: data.rides.map((r) => lineOf(r.line)) } : EMPTY));
+  }
+  $('savedList').onclick = (e) => { const b = e.target.closest('.item'); if (b) show(data.routes[+b.dataset.i]); };
+  $('rideList').onclick = (e) => { const b = e.target.closest('.item'); if (b) show(data.rides[+b.dataset.i], 'ride'); };
+  $('allRides').onclick = () => {
+    if (!data.rides.length) return toast('No rides yet.');
+    showAll = !showAll;
+    lists();
+    if (showAll) { fold(true); fit(data.rides.flatMap((r) => r.line)); }
+  };
+
+  /* ---------- pins ---------- */
+  let pinAt = null;
+  $('pinGo').onclick = () => tapFor('Tap the exact spot.', (ll) => { pinAt = ll; $('pinText').value = ''; $('pinBox').showModal(); });
+  seg('pinKind');
+  $('pinX').onclick = () => $('pinBox').close();
+  $('pinSave').onclick = () => {
+    const text = $('pinText').value.trim();
+    if (!text) return $('pinText').focus();
+    if (picked('pinKind') === 'place') data.places.push({ name: text, ll: pinAt }); else data.pins.push({ text, ll: pinAt, date: Date.now() });
+    save(); draw();
+    $('pinBox').close();
+    toast('Pinned.');
+  };
+
+  /* ---------- moving around the app ---------- */
+  function tapFor(text, then) { tapping = then; fold(true); toast(text, false, true); }
+  map.on('click', (e) => {
+    const ll = [+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)];
+    if (tapping) { const go = tapping; tapping = null; toast(''); fold(false); go(ll); return; }
+    if (tab === 'plan' && how === 'points' && !shown && !riding) {
+      if (points.length >= 40) return toast("That's the most places for one route.", true);
+      points.push(ll); countPoints(); draw();
+    }
+  });
+  function openHow(v) {
+    how = v;
+    all('button', $('how')).forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+    all('[data-how]').forEach((el) => (el.hidden = !el.dataset.how.split(' ').includes(v)));
+    $('find').textContent = v === 'train' ? 'Find training loops' : 'Find loops';
+    draw();
+  }
+  $('how').onclick = (e) => { const b = e.target.closest('button'); if (b) openHow(b.dataset.v); };
+  function openTab(t) {
+    tab = t;
+    tapping = null;
+    all('button', $('dock')).forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    all('[data-tab]').forEach((el) => (el.hidden = el.dataset.tab !== t));
+    lists();
+    show(null);
+  }
+  $('dock').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    // Tapping the tab you're on tucks the panel away.
+    if (b.dataset.t === tab && !shown) return fold(!$('panel').classList.contains('folded'));
+    openTab(b.dataset.t);
+  };
+  // Lift the panel above the keyboard.
+  const keyboard = () => {
+    const v = window.visualViewport, kb = Math.max(0, window.innerHeight - v.height - v.offsetTop);
+    document.documentElement.style.setProperty('--kb', (kb > 80 ? kb : 0) + 'px');
+    if (kb <= 80) window.scrollTo(0, 0);
+  };
+  window.visualViewport?.addEventListener('resize', keyboard);
+
+  /* ---------- settings ---------- */
+  function state(el, text, kind) { $(el).textContent = text; $(el).className = 'state ' + (kind || ''); }
+  function settingsText() {
+    if (!data.key) state('keyState', 'No key yet. Get a free one at openrouteservice.org.');
+    else if (data.keyOk) state('keyState', '✓ Key works', 'ok');
+    else state('keyState', 'Not checked yet. Tap Check.');
+    if (data.home) state('homeState', `✓ Home set${data.homeName ? ': ' + data.homeName : ''}`, 'ok'); else state('homeState', 'Home is not set yet.');
+  }
+  function openSettings() {
+    $('key').value = data.key;
+    for (const k of ['kg', 'bike', 'ut2', 'ut1']) $(k).value = data.me[k];
+    $('hits').innerHTML = '';
+    settingsText();
+    if (!$('settings').open) $('settings').showModal();
+    document.activeElement?.blur();
+  }
+  async function checkKey() {
+    const key = $('key').value.replace(/[\s"']/g, '');
+    $('key').value = key;
+    if (!key) { data.key = ''; data.keyOk = false; save(); return settingsText(); }
+    data.key = key;
+    data.keyOk = false;
+    state('keyState', 'Checking…');
+    try {
+      // A tiny real route on public roads in Barnes: proves the key can do the job it's for.
+      await ors('/openrouteservice/v2/directions/cycling-road?start=-0.2445,51.4735&end=-0.2490,51.4712', null, key);
+      data.keyOk = true;
+      settingsText();
+    } catch (e) {
+      state('keyState', '✗ ' + (e.status === 401 || e.status === 403 ? "That key doesn't work. Copy the whole key again." : e.message), 'bad');
+    }
+    save();
+  }
+  $('key').onchange = checkKey;
+  $('keyGo').onclick = () => { document.activeElement?.blur(); checkKey(); };
+  function setHome(ll, name) {
+    data.home = [+ll[0].toFixed(6), +ll[1].toFixed(6)];
+    data.homeName = name || '';
+    save(); settingsText(); draw();
+    map.easeTo({ center: data.home, zoom: 14.5, offset: [0, -110] });
+  }
+  $('searchGo').onclick = () => task($('searchGo'), '…', async () => {
+    document.activeElement?.blur();
+    state('homeState', 'Searching…');
+    try {
+      const hits = await findPlace($('search').value);
+      const choose = (h) => { setHome(h.ll, h.label); $('search').value = ''; $('hits').innerHTML = ''; };
+      if (hits.length === 1) choose(hits[0]); else { settingsText(); hitList($('hits'), hits, choose); }
+    } catch (e) { state('homeState', '✗ ' + e.message, 'bad'); }
+  });
+  $('search').onkeydown = (e) => { if (e.key === 'Enter') $('searchGo').click(); };
+  $('friend').onkeydown = (e) => { if (e.key === 'Enter') $('friendGo').click(); };
+  $('homeMap').onclick = () => { $('settings').close(); tapFor('Tap your front door on the map.', (ll) => { setHome(ll, 'picked on the map'); toast('Home set.'); }); };
+  const LIMITS = { kg: [30, 150], bike: [5, 30], ut2: [40, 500], ut1: [40, 500] };
+  for (const k of Object.keys(LIMITS)) $(k).onchange = () => { data.me[k] = clamp(num($(k).value) || data.me[k], ...LIMITS[k]); $(k).value = data.me[k]; save(); zoneText(); };
+  $('gear').onclick = openSettings;
+  $('done').onclick = () => $('settings').close();
+
   // The key is left out of backups.
-  $('backup').onclick = () => share('ride-buzz-backup.json', JSON.stringify({ home: data.home, routes: data.routes }));
+  $('backup').onclick = async () => {
+    const tracks = {};
+    for (const r of data.rides) { try { tracks[r.id] = JSON.parse(await call('load', { name: 'ride-' + r.id })); } catch (e) { /* keep the rest */ } }
+    share({ name: 'ride-buzz-backup.json', text: JSON.stringify({ app: 'ride-buzz', home: data.home, me: data.me, routes: data.routes, rides: data.rides, pins: data.pins, places: data.places, tracks }) });
+  };
+  const okLine = (l) => Array.isArray(l) && l.length > 1 && l.every((p) => Array.isArray(p) && p.every(Number.isFinite));
   $('restore').onchange = async (e) => {
     try {
       const b = JSON.parse(await e.target.files[0].text());
-      const good = (b.routes || []).filter((r) => typeof r.name === 'string' && Array.isArray(r.line) && r.line.length > 1 && r.line.every((p) => p.every(Number.isFinite)) && Number.isFinite(r.distance) && Number.isFinite(r.ascent));
-      const have = new Set(data.routes.map((r) => r.name + r.distance));
-      data.routes.push(...good.filter((r) => !have.has(r.name + r.distance)));
+      if (b.app !== 'ride-buzz') throw new Error();
+      const have = (list, k) => new Set(list.map((x) => JSON.stringify(x[k])));
+      const merge = (to, from, k, ok) => { const h = have(to, k); const add = (from || []).filter((x) => ok(x) && !h.has(JSON.stringify(x[k]))); to.push(...add); return add; };
+      const routes = merge(data.routes, b.routes, 'line', (r) => okLine(r.line) && typeof r.name === 'string' && Array.isArray(r.turns));
+      const rides = merge(data.rides, b.rides, 'id', (r) => okLine(r.line) && typeof r.name === 'string' && /^[a-z0-9]{1,30}$/.test(r.id));
+      for (const r of rides) if (okLine(b.tracks?.[r.id])) await call('save', { name: 'ride-' + r.id, data: JSON.stringify(b.tracks[r.id]) });
+      data.rides.sort((x, y) => y.date - x.date);
+      const okAt = (p) => Array.isArray(p.ll) && p.ll.every(Number.isFinite);
+      merge(data.pins, b.pins, 'll', okAt);
+      merge(data.places, b.places, 'll', okAt);
       if (!data.home && Array.isArray(b.home) && b.home.every(Number.isFinite)) data.home = b.home;
-      save(); listSaved(); draw();
-      toast(good.length + ' routes in the backup.');
-    } catch (err) { toast("That file isn't a Ride Buzz backup."); }
+      save(); lists(); draw(); settingsText();
+      $('settings').close();
+      toast(`Restored ${routes.length} routes and ${rides.length} rides.`);
+    } catch (err) { $('settings').close(); toast("That file isn't a Ride Buzz backup.", true); }
     e.target.value = '';
   };
 
-  /* ---------- panel, settings, location ---------- */
-  $('tabs').onclick = (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.id === 'fold') return fold(!$('panel').classList.contains('folded'));
-    mode = b.dataset.m;
-    armed = null;
-    $('tabs').querySelectorAll('[data-m]').forEach((x) => x.classList.toggle('on', x === b));
-    document.querySelectorAll('[data-p]').forEach((p) => (p.hidden = p.dataset.p !== mode));
-    fold(false);
-    if (mode === 'saved') listSaved();
-    draw();
-  };
-  $('km').oninput = () => ($('kmOut').textContent = $('km').value + ' km');
-  for (const id of ['hills', 'scene']) $(id).onclick = (e) => {
-    const b = e.target.closest('button');
-    if (b) $(id).querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
-  };
-
-  function openSettings() {
-    $('key').value = data.key;
-    $('hits').innerHTML = '';
-    $('homeState').textContent = data.home ? 'Home is set.' : 'Home is not set yet.';
-    if (!$('settings').open) $('settings').showModal();
-  }
-  function setHome(ll) {
-    data.home = [+ll[0].toFixed(6), +ll[1].toFixed(6)];
-    save();
-    $('homeState').textContent = 'Home is set.';
-    draw();
-    map.easeTo({ center: data.home, zoom: 14 });
-  }
-  const keepKey = () => { const k = $('key').value.trim(); if (k !== data.key) { data.key = k; save(); } };
-  $('gear').onclick = openSettings;
-  $('key').onchange = keepKey;
-  $('done').onclick = () => { keepKey(); $('settings').close(); };
-  $('settings').addEventListener('close', keepKey);
-  $('homeMap').onclick = () => { keepKey(); $('settings').close(); pickingHome = true; toast('Tap your front door on the map.', true); };
-  let hits = [];
-  $('searchGo').onclick = () => task($('searchGo'), '…', async () => {
-    keepKey();
-    const q = $('search').value.trim();
-    if (!q) return;
-    const json = await ors('/geocode/search?boundary.country=GB&size=4&text=' + encodeURIComponent(q));
-    hits = json.features;
-    $('hits').innerHTML = hits.map((h, i) => `<button class="card" data-i="${i}">${L.esc(h.properties.label)}</button>`).join('') || '<p>No matches. Try tapping the map instead.</p>';
-  });
-  $('hits').onclick = (e) => {
-    const c = e.target.closest('.card');
-    if (!c) return;
-    setHome(hits[+c.dataset.i].geometry.coordinates);
-    $('hits').innerHTML = '';
-    $('search').value = '';
-  };
-  map.on('click', (e) => {
-    const ll = [e.lngLat.lng, e.lngLat.lat];
-    if (pickingHome) { pickingHome = false; toast('Home set.'); setHome(ll); }
-    else if (mode === 'points') { if (points.length >= 40) return toast("That's the most places for one route."); points.push(ll); countPoints(); draw(); }
-  });
-  $('me').onclick = async () => {
-    try {
-      const p = await call({ type: 'locate' });
-      here?.remove();
-      const el = document.createElement('div');
-      el.className = 'dot';
-      here = new maplibregl.Marker({ element: el }).setLngLat([p.lon, p.lat]).addTo(map);
-      map.easeTo({ center: [p.lon, p.lat], zoom: 15 });
-    } catch (e) { toast("Couldn't find where you are. Check location is allowed."); }
-  };
-
+  /* ---------- start up ---------- */
   (async () => {
-    if (!native) return toast('Open this inside the Ride Buzz app.', true);
+    openHow('loop');
+    openTab('plan');
+    if (!native) return toast('Open this inside the Ride Buzz app.', true, true);
     try {
-      const stored = await call({ type: 'load' });
-      if (stored) Object.assign(data, JSON.parse(stored));
-    } catch (e) { toast("Couldn't read saved routes."); }
-    draw();
+      const stored = await call('load');
+      if (stored) { const { me, ...rest } = JSON.parse(stored); Object.assign(data, rest); Object.assign(data.me, me); }
+    } catch (e) { return toast("Couldn't read your saved routes. Close the app and open it again.", true, true); }
+    // Routes from the first version have no usable turns.
+    data.routes.forEach((r) => (r.turns = (r.turns || []).filter((t) => t.dir)));
+    try {
+      const seed = JSON.parse((await call('seed')) || 'null');
+      if (seed && seed.version > data.seeded) {
+        data.routes.push(...seed.routes.map((r) => ({ ...r, id: id() })));
+        data.places.push(...seed.places);
+        data.seeded = seed.version;
+        save();
+      }
+    } catch (e) { /* nothing to add */ }
+    zoneText(); lists(); draw();
     if (data.home) map.jumpTo({ center: data.home, zoom: 13.5 });
-    if (!data.key) openSettings();
+    call('watch', { ask: false }).catch(() => {});
+
+    const s = await call('rideState');
+    if (s.riding) {
+      if (data.riding?.line) shown = { item: { line: data.riding.line }, kind: 'route' };
+      rideScreen(true); draw(); setFollow(true);
+      if (s.state) showRide(JSON.parse(s.state));
+    } else if (s.leftover) {
+      // The app closed mid-ride: save what was recorded.
+      await keepRide(await call('rideRecorded')).catch((e) => toast("Couldn't recover your last ride.", true));
+    } else if (!data.key || !data.home) openSettings();
+    else if (!data.keyOk) checkKey();
   })();
 })();

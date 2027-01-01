@@ -64,14 +64,134 @@
     return all ? q / all : null;
   }
 
-  // Lower is better. Distance matters most, then doubling back, then the wishes.
+  // Compass direction from a to b, in degrees.
+  function bearing(a, b) {
+    const y = Math.sin((b[0] - a[0]) * RAD) * Math.cos(b[1] * RAD);
+    const x = Math.cos(a[1] * RAD) * Math.sin(b[1] * RAD) - Math.sin(a[1] * RAD) * Math.cos(b[1] * RAD) * Math.cos((b[0] - a[0]) * RAD);
+    return (Math.atan2(y, x) / RAD + 360) % 360;
+  }
+  // Signed change of direction: negative is left, positive is right.
+  const swing = (from, to) => ((to - from + 540) % 360) - 180;
+
+  // Distance along the line at each of its points.
+  function along(line) {
+    const out = [0];
+    for (let i = 1; i < line.length; i++) out.push(out[i - 1] + metres(line[i - 1], line[i]));
+    return out;
+  }
+  function pointAt(line, cum, at) {
+    at = Math.max(0, Math.min(cum[cum.length - 1], at));
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= at) lo = m; else hi = m; }
+    const t = cum[hi] > cum[lo] ? (at - cum[lo]) / (cum[hi] - cum[lo]) : 0;
+    return [0, 1].map((k) => line[lo][k] + (line[hi][k] - line[lo][k]) * t);
+  }
+  // How far the route swings between two places on it, measured just before and just after.
+  function angle(line, cum, from, to = from, reach = 20) {
+    return swing(bearing(pointAt(line, cum, from - reach), pointAt(line, cum, from - 2)), bearing(pointAt(line, cum, to + 2), pointAt(line, cum, to + reach)));
+  }
+
+  const SIDE = { 0: 'left', 2: 'left', 4: 'left', 12: 'left', 1: 'right', 3: 'right', 5: 'right', 13: 'right', 9: 'uturn' };
+  const SLIGHT = [4, 5, 12, 13];
+  // openrouteservice steps become turns. `buzz` is false where you just carry on.
+  function turns(steps, line) {
+    const cum = along(line), out = [];
+    for (const s of steps) {
+      const at = cum[s.way_points[0]], name = s.name && s.name !== '-' ? s.name : '';
+      if (s.type === 7) {
+        const a = angle(line, cum, at, cum[s.way_points[1]], 25);
+        const dir = a < -35 ? 'left' : a > 35 ? 'right' : 'straight';
+        out.push({ at, dir, name, exit: s.exit_number || null, round: true, buzz: dir !== 'straight' });
+      } else if (SIDE[s.type]) {
+        const bend = SLIGHT.includes(s.type) && Math.abs(angle(line, cum, at)) < 20;
+        out.push({ at, dir: SIDE[s.type], name, slight: SLIGHT.includes(s.type), buzz: SIDE[s.type] !== 'uturn' && !bend });
+      }
+    }
+    // A left and a right a few metres apart is usually one junction: judge it as a whole.
+    for (let i = 0; i + 1 < out.length; i++) {
+      const a = out[i], b = out[i + 1];
+      if (b.at - a.at > 12 || !a.buzz || !b.buzz || a.dir === b.dir) continue;
+      const net = angle(line, cum, a.at, b.at);
+      const dir = net < -35 ? 'left' : net > 35 ? 'right' : 'straight';
+      out.splice(i, 2, { at: a.at, dir, name: b.name || a.name, buzz: dir !== 'straight' });
+    }
+    return out;
+  }
+
+  // Fewer points, staying within `tol` metres of the original line.
+  function simplify(line, tol) {
+    if (line.length < 3) return line.slice();
+    const keep = new Uint8Array(line.length), stack = [[0, line.length - 1]];
+    keep[0] = keep[line.length - 1] = 1;
+    while (stack.length) {
+      const [a, b] = stack.pop();
+      let far = 0, at = -1;
+      for (let i = a + 1; i < b; i++) { const d = offset(line[i], line[a], line[b]).d; if (d > far) { far = d; at = i; } }
+      if (far > tol) { keep[at] = 1; stack.push([a, at], [at, b]); }
+    }
+    return line.filter((_, i) => keep[i]);
+  }
+  // Distance from p to the piece of line a-b, and how far along that piece (0 to 1).
+  function offset(p, a, b) {
+    const kx = 111320 * Math.cos(p[1] * RAD), ky = 111320;
+    const ax = (a[0] - p[0]) * kx, ay = (a[1] - p[1]) * ky, dx = (b[0] - a[0]) * kx, dy = (b[1] - a[1]) * ky;
+    const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy || 1)));
+    return { d: Math.hypot(ax + t * dx, ay + t * dy), t };
+  }
+
+  /* ---------- cycling physics ---------- */
+  // Power = rolling + gravity + air, through a 97% efficient chain.
+  const CRR = 0.005, CDA = 0.36, AIR = 1.2, TOP = 13.5;
+  function speedFor(watts, mass, slope, headwind) {
+    let lo = 0.8, hi = TOP;
+    const need = (v) => ((CRR + slope) * mass * 9.81 + 0.5 * AIR * CDA * (v + headwind) * Math.abs(v + headwind)) * v / 0.97;
+    if (need(hi) <= watts) return hi;
+    for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (need(m) > watts) hi = m; else lo = m; }
+    return lo;
+  }
+  // Seconds of riding at a steady power. wind = { speed m/s at 10 m, from degrees } or null.
+  function seconds(line, watts, mass, wind) {
+    const cum = along(line), total = cum[cum.length - 1], step = 100;
+    const ele = [];
+    let j = 0;
+    for (let at = 0; at <= total; at += step) {
+      while (j < cum.length - 2 && cum[j + 1] < at) j++;
+      const t = cum[j + 1] > cum[j] ? (at - cum[j]) / (cum[j + 1] - cum[j]) : 0;
+      ele.push((line[j][2] || 0) + ((line[j + 1]?.[2] || 0) - (line[j][2] || 0)) * t);
+    }
+    // Map heights are lumpy, so average over about 300 m.
+    const smooth = ele.map((_, i) => { const w = ele.slice(Math.max(0, i - 1), i + 2); return w.reduce((a, b) => a + b, 0) / w.length; });
+    let s = 0;
+    for (let i = 0; i * step < total; i++) {
+      const d = Math.min(step, total - i * step);
+      const slope = i + 1 < smooth.length ? (smooth[i + 1] - smooth[i]) / step : 0;
+      let head = 0;
+      if (wind) {
+        const way = bearing(pointAt(line, cum, i * step), pointAt(line, cum, i * step + d));
+        // Houses and trees roughly halve the forecast wind at rider height.
+        head = 0.5 * wind.speed * Math.cos((wind.from - way) * RAD);
+      }
+      s += d / speedFor(watts, mass, slope, head);
+    }
+    return s;
+  }
+  function wattsFor(line, target, mass, wind) {
+    let lo = 20, hi = 600;
+    for (let i = 0; i < 24; i++) { const m = (lo + hi) / 2; if (seconds(line, m, mass, wind) > target) lo = m; else hi = m; }
+    return Math.round((lo + hi) / 2);
+  }
+
+  // Lower is better. Hitting the target matters most, then doubling back, then the wishes.
   function score(r, want) {
-    let s = (Math.abs(r.distance - want.distance) / want.distance) * 4 + r.overlap * 2;
-    const climb = r.ascent / Math.max(r.distance / 1000, 1); // metres climbed per km
+    const got = want.seconds ? r.seconds / want.seconds : r.distance / want.distance;
+    let s = Math.abs(got - 1) * 8 + r.overlap * 2;
+    const perKm = 1 / Math.max(r.distance / 1000, 1), climb = r.ascent * perKm;
     if (want.hills === 'flat') s += climb / 15;
     if (want.hills === 'hilly') s -= climb / 15;
     if (want.scene === 'green' && r.green != null) s -= r.green * 1.5;
     if (want.scene === 'water' && r.water != null) s -= r.water * 2;
+    // Steady training: every turn is a break in the effort.
+    if (want.steady) s += r.turns.length * perKm * 0.2;
     return s;
   }
 
@@ -92,10 +212,10 @@
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function gpx(route) {
-    const pts = route.line.map((p) => `<trkpt lat="${p[1]}" lon="${p[0]}">${p.length > 2 ? `<ele>${p[2]}</ele>` : ''}</trkpt>`).join('\n');
+    const pts = route.line.map((p) => `<trkpt lat="${p[1]}" lon="${p[0]}">${p.length > 2 ? `<ele>${p[2]}</ele>` : ''}${p[3] ? `<time>${new Date(p[3] * 1000).toISOString()}</time>` : ''}</trkpt>`).join('\n');
     return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ride Buzz" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
   }
 
-  const api = { metres, length, sample, waypoints, overlap, quiet, score, best, gpx, esc };
+  const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, speedFor, seconds, wattsFor, score, best, gpx, esc };
   if (typeof module !== 'undefined') module.exports = api; else root.L = api;
-})(this);
+})(typeof globalThis !== 'undefined' ? globalThis : this);

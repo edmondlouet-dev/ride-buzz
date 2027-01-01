@@ -5,3 +5,5 @@ Payload/
 *.gpx
 *.xcodeproj/
 Info.plist
+private.json
+Web/private.json
