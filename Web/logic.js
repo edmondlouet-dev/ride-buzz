@@ -218,7 +218,7 @@
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function gpx(route) {
     const pts = route.line.map((p) => `<trkpt lat="${p[1]}" lon="${p[0]}">${p.length > 2 ? `<ele>${p[2]}</ele>` : ''}${p[3] ? `<time>${new Date(p[3] * 1000).toISOString()}</time>` : ''}</trkpt>`).join('\n');
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Ride Buzz" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Squiggle" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
   }
 
   const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, speedFor, effortFor, seconds, paceFor, score, best, gpx, esc };

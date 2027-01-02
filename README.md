@@ -1,4 +1,6 @@
-# Ride Buzz
+# Squiggle
+
+(Started life as Ride Buzz, so the repository and the app file keep that name.)
 
 A cycling route planner for iPhone that buzzes your turns, so the phone can stay in your pocket.
 

@@ -23,6 +23,7 @@ window.STYLE = (() => {
       osm: { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenStreetMap · OpenMapTiles · OpenFreeMap' },
       route: { type: 'geojson', data: empty },
       rides: { type: 'geojson', data: empty },
+      trail: { type: 'geojson', data: empty },
     },
     layers: [
       { id: 'bg', type: 'background', paint: { 'background-color': C.land } },
@@ -39,6 +40,9 @@ window.STYLE = (() => {
       { id: 'rides', type: 'line', source: 'rides', layout: round, paint: { 'line-color': '#F05BB2', 'line-width': W(2.5, 4.5, 9), 'line-opacity': 0.75 } },
       { id: 'route-c', type: 'line', source: 'route', layout: round, paint: { 'line-color': C.ink, 'line-width': W(6, 9, 15), 'line-opacity': 0.9 } },
       { id: 'route', type: 'line', source: 'route', layout: round, paint: { 'line-color': C.route, 'line-width': W(3.5, 5.5, 10) } },
+      // Where you've already ridden today, painted over the route.
+      { id: 'trail-c', type: 'line', source: 'trail', layout: round, paint: { 'line-color': C.ink, 'line-width': W(6, 9, 15) } },
+      { id: 'trail', type: 'line', source: 'trail', layout: round, paint: { 'line-color': '#F05BB2', 'line-width': W(3.5, 5.5, 10) } },
       { id: 'arrows', type: 'symbol', source: 'route', layout: { 'symbol-placement': 'line', 'symbol-spacing': 90, 'text-field': '>', 'text-font': ['Noto Sans Bold'], 'text-size': 15, 'text-keep-upright': false, 'text-allow-overlap': true }, paint: { 'text-color': '#fff' } },
       roadNames('names-major', ['motorway', 'trunk', 'primary'], 11, 13),
       roadNames('names-mid', ['secondary', 'tertiary'], 12, 12.5),

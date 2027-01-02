@@ -244,7 +244,7 @@
     const b = new maplibregl.LngLatBounds();
     pts.forEach((p) => b.extend([p[0], p[1]]));
     const room = window.innerHeight - topInset();
-    map.fitBounds(b, { padding: { top: topInset() + 30, left: 34, right: 74, bottom: Math.min((riding ? $('riding') : $('panel')).offsetHeight + 46, room * 0.74) }, duration: 500, maxZoom: 16 });
+    map.fitBounds(b, { padding: { top: topInset() + 30, left: 34, right: 96, bottom: Math.min((riding ? $('riding') : $('panel')).offsetHeight + 46, room * 0.74) }, duration: 500, maxZoom: 16 });
   }
 
   /* ---------- where you are, and which way you face ---------- */
@@ -275,7 +275,7 @@
     if (follow && !here) toast('Finding you…');
   };
   window.fromApp = (m) => {
-    if (m.type === 'here') { here = { ...here, ll: [m.lon, m.lat] }; showHere(); }
+    if (m.type === 'here') { here = { ...here, ll: [m.lon, m.lat] }; showHere(); if (riding) growTrail([m.lon, m.lat], m.acc); }
     if (m.type === 'facing') { facing = m.deg; showHere(); }
     if (m.type === 'ride') showRide(JSON.parse(m.state));
   };
@@ -283,6 +283,47 @@
   /* ---------- a route or a ride, in the panel ---------- */
   function fold(on) { $('panel').classList.toggle('folded', on); }
   $('grab').onclick = () => fold(!$('panel').classList.contains('folded'));
+
+  /* Swipe down to tuck the panel away, up to bring it back. It follows your finger. */
+  let swipe = null;
+  const inside = () => (shown ? $('detail') : $('body'));
+  $('panel').addEventListener('touchstart', (e) => {
+    if (e.touches.length > 1 || e.target.closest('input')) return (swipe = null);
+    swipe = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), on: false, folded: $('panel').classList.contains('folded'), list: e.target.closest('#lapList') };
+  }, { passive: true });
+  $('panel').addEventListener('touchmove', (e) => {
+    if (!swipe) return;
+    const dx = e.touches[0].clientX - swipe.x, dy = e.touches[0].clientY - swipe.y;
+    if (!swipe.on) {
+      if (Math.hypot(dx, dy) < 8) return;
+      // Leave sideways moves alone, and let a scrolled list scroll first.
+      const scrolled = inside().scrollTop > 0 || swipe.list?.scrollTop > 0;
+      if (Math.abs(dx) > Math.abs(dy) || (swipe.folded ? dy > 0 : dy < 0 || scrolled)) return (swipe = null);
+      swipe.on = true;
+      fold(false);
+      swipe.full = inside().offsetHeight;
+      inside().style.overflow = 'hidden';
+      inside().style.transition = 'none';
+    }
+    e.preventDefault();
+    swipe.dy = dy;
+    inside().style.height = clamp(swipe.folded ? -dy : swipe.full - dy, 0, swipe.full) + 'px';
+  }, { passive: false });
+  const letGo = () => {
+    if (!swipe?.on) return (swipe = null);
+    const el = inside(), { dy, folded, full, t } = swipe, flick = Math.abs(dy) / (Date.now() - t) > 0.5;
+    swipe = null;
+    const moved = Math.abs(dy) > Math.min(90, full * 0.3) || flick;
+    const close = folded ? !(moved && dy < 0) : moved && dy > 0;
+    el.style.transition = 'height .18s ease-out';
+    el.style.height = (close ? 0 : full) + 'px';
+    setTimeout(() => {
+      fold(close);
+      for (const k of ['height', 'transition', 'overflow']) el.style[k] = '';
+    }, 190);
+  };
+  $('panel').addEventListener('touchend', letGo);
+  $('panel').addEventListener('touchcancel', letGo);
 
   function chips(r, ride) {
     const c = ride
@@ -584,6 +625,9 @@
     $('nav').hidden = !(on && data.riding?.line);
     askingLap = false;
     lap = null;
+    trail = [];
+    trailAt = 0;
+    paintTrail();
     if (on) {
       $('rNote').hidden = !data.riding?.line;
       $('rLeftBox').hidden = !data.riding?.line;
@@ -613,6 +657,29 @@
     $('navIn').textContent = big;
     $('navName').textContent = small;
   }
+  /* ---------- where you've been on this ride ---------- */
+  let trail = [], trailAt = 0;
+  const paintTrail = () => loaded.then(() => map.getSource('trail').setData(trail.length > 1 ? lineOf(trail) : EMPTY));
+  const readings = (text) => text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length >= 5 && p.every(Number.isFinite));
+  function growTrail(ll, acc) {
+    const gap = Date.now() - trailAt;
+    trailAt = Date.now();
+    // The page sleeps while the phone is locked, so catch up from the recording.
+    if (gap > 4000) return loadTrail();
+    if (acc > 30 || (trail.length && L.metres(trail[trail.length - 1], ll) < 5)) return;
+    trail.push(ll);
+    paintTrail();
+  }
+  async function loadTrail() {
+    try {
+      const line = [];
+      for (const p of readings(await call('rideRecorded'))) if (p[4] <= 30 && (!line.length || L.metres(line[line.length - 1], p) >= 5)) line.push([p[0], p[1]]);
+      if (!riding) return;
+      trail = L.simplify(line, 2);
+      paintTrail();
+    } catch (e) { /* it keeps growing from here */ }
+  }
+
   /* ---------- timed laps ---------- */
   const lapClock = (s) => { const n = Math.max(0, Math.round(s)); return clock(n); };
   let lap = null, askingLap = false;
@@ -664,7 +731,12 @@
   }
 
   $('go').onclick = () => task($('go'), 'Starting…', () => startRide(shown.item));
-  $('free').onclick = () => task($('free'), 'Starting…', () => startRide(null));
+  $('play').onclick = async () => {
+    if (busy) return;
+    busy = true;
+    try { await startRide(null); } catch (e) { toast(e?.message || String(e), true); }
+    busy = false;
+  };
   $('finish').onclick = () => {
     if ($('finish').textContent !== 'Tap again to finish') { $('finish').textContent = 'Tap again to finish'; setTimeout(() => ($('finish').textContent = 'Finish ride'), 4000); return; }
     call('rideStop').then(keepRide).catch((e) => toast("Couldn't finish: " + (e?.message || e), true));
@@ -679,7 +751,7 @@
 
   // Turns the phone's recording into a diary entry, then lets the phone forget its copy.
   async function keepRide(text) {
-    const pts = text.trim().split('\n').map((l) => l.split(',').map(Number)).filter((p) => p.length >= 5 && p.every(Number.isFinite));
+    const pts = readings(text);
     const meta = data.riding || { name: 'Ride' };
     const count = new Nav.Ride(null), gates = [...(meta.gates || [])];
     let end = null;
@@ -745,7 +817,7 @@
     const list = chosen ? inMonth.filter((r) => sameDay(r.date, chosen)) : inMonth;
     $('rideList').innerHTML = list.length
       ? list.map((r) => `<button class="item" data-id="${esc(r.id)}"><b>${esc(r.name)}</b><small>${km(r.distance)} · ${clock(r.moving)}${r.moving ? ` · ${one((r.distance / r.moving) * 3.6)} km/h` : ''}</small></button>`).join('')
-      : `<p>${data.rides.length ? 'No rides this month.' : 'Your rides land here when you finish them.'}</p>`;
+      : `<p>${data.rides.length ? 'No rides this month.' : 'No rides yet. Tap the play button to record one.'}</p>`;
   }
   const turnMonth = (by) => { month = new Date(month.getFullYear(), month.getMonth() + by, 1); chosen = null; calendar(); };
   $('before').onclick = () => turnMonth(-1);
@@ -810,7 +882,7 @@
   }
   $('dock').onclick = (e) => {
     const b = e.target.closest('button');
-    if (!b) return;
+    if (!b?.dataset.t) return;
     // Tapping the tab you're on tucks the panel away.
     if (b.dataset.t === tab && !shown) return fold(!$('panel').classList.contains('folded'));
     openTab(b.dataset.t);
@@ -895,7 +967,7 @@
   $('backup').onclick = async () => {
     const tracks = {};
     for (const r of data.rides) { try { tracks[r.id] = JSON.parse(await call('load', { name: 'ride-' + r.id })); } catch (e) { /* keep the rest */ } }
-    share({ name: 'ride-buzz-backup.json', text: JSON.stringify({ app: 'ride-buzz', home: data.home, me: data.me, routes: data.routes, rides: data.rides, pins: data.pins, places: data.places, tracks }) });
+    share({ name: 'squiggle-backup.json', text: JSON.stringify({ app: 'ride-buzz', home: data.home, me: data.me, routes: data.routes, rides: data.rides, pins: data.pins, places: data.places, tracks }) });
   };
   const okLine = (l) => Array.isArray(l) && l.length > 1 && l.every((p) => Array.isArray(p) && p.every(Number.isFinite));
   $('restore').onchange = async (e) => {
@@ -915,7 +987,7 @@
       save(); lists(); draw(); settingsText();
       $('settings').close();
       toast(`Restored ${routes.length} routes and ${rides.length} rides.`);
-    } catch (err) { $('settings').close(); toast("That file isn't a Ride Buzz backup.", true); }
+    } catch (err) { $('settings').close(); toast("That file isn't a Squiggle backup.", true); }
     e.target.value = '';
   };
 
@@ -923,7 +995,7 @@
   (async () => {
     openHow('loop');
     openTab('plan');
-    if (!native) return toast('Open this inside the Ride Buzz app.', true, true);
+    if (!native) return toast('Open this inside the Squiggle app.', true, true);
     try {
       const stored = await call('load');
       if (stored) { const { me, ...rest } = JSON.parse(stored); Object.assign(data, rest); for (const k of ['kg', 'bike', 'kmh']) if (me?.[k]) data.me[k] = me[k]; }

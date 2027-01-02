@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>Ride Buzz</title>
+<title>Squiggle</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="app.css">
 </head>
@@ -66,7 +66,6 @@
     <div data-tab="saved"><div id="savedList"></div></div>
 
     <div data-tab="rides">
-      <div class="row"><button class="big" id="free">Just record</button></div>
       <div class="row"><button class="mini" id="pinGo">Drop a pin</button><button class="mini" id="allRides">Show all rides</button></div>
       <div id="totals"></div>
       <div class="month"><button class="mini" id="before" aria-label="Month before">‹</button><b id="monthName"></b><button class="mini" id="after" aria-label="Month after">›</button></div>
@@ -89,6 +88,7 @@
   <nav id="dock">
     <button data-t="plan" class="on"><svg viewBox="0 0 24 24"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg>Plan</button>
     <button data-t="meet"><svg viewBox="0 0 24 24"><path d="M3 12h6M21 12h-6M6.5 9l3 3-3 3M17.5 9l-3 3 3 3"/></svg>Meet</button>
+    <button id="play" aria-label="Record a ride"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z"/></svg></button>
     <button data-t="saved"><svg viewBox="0 0 24 24"><path d="M6 4h12v16l-6-4.5L6 20z"/></svg>Saved</button>
     <button data-t="rides"><svg viewBox="0 0 24 24"><circle cx="6" cy="16" r="3.5"/><circle cx="18" cy="16" r="3.5"/><path d="m6 16 4-7h6l2 7M10 9l3 7M14.5 5H16v4"/></svg>Rides</button>
   </nav>

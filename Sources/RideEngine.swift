@@ -72,7 +72,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         case .authorizedWhenInUse, .authorizedAlways:
             done(nil)
         default:
-            done("Location is off. Turn it on in Settings > Privacy & Security > Location Services > Ride Buzz.")
+            done("Location is off. Turn it on in Settings > Privacy & Security > Location Services > Squiggle.")
         }
     }
 
@@ -91,7 +91,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         permission { problem in
             if let problem { return done(problem) }
             if self.manager.accuracyAuthorization == .reducedAccuracy {
-                return done("Turn on Precise Location in Settings > Privacy & Security > Location Services > Ride Buzz.")
+                return done("Turn on Precise Location in Settings > Privacy & Security > Location Services > Squiggle.")
             }
             do { try self.openTrack() } catch { return done("Couldn't start recording: \(error.localizedDescription)") }
             guard self.loadScript(route) else {
