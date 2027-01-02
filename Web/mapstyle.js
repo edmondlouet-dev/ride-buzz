@@ -21,7 +21,7 @@ window.STYLE = (() => {
     glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sources: {
       osm: { type: 'vector', url: 'https://tiles.openfreemap.org/planet', attribution: '© OpenStreetMap · OpenMapTiles · OpenFreeMap' },
-      route: { type: 'geojson', data: empty },
+      route: { type: 'geojson', data: empty, lineMetrics: true },
       rides: { type: 'geojson', data: empty },
       trail: { type: 'geojson', data: empty },
     },

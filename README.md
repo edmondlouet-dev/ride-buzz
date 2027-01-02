@@ -7,8 +7,13 @@ A cycling route planner for iPhone that buzzes your turns, so the phone can stay
 - **Plan:** loops by distance, hills and scenery, training loops by time, sketch to route, or tap places
 - **Meet:** cafes, parks and stations that are a fair ride for two people
 - **Ride:** 1 buzz for right, 2 for left, 5 for off route. No buzz means carry on. Works with the phone locked, with a live card on the lock screen
-- **Laps:** set a start line mid-ride. Crossing it starts the timer, crossing it again ends the lap (3 buzzes)
-- **Rides:** a diary of what you recorded, with a calendar, your speed and pins
+- **Laps:** set a start line mid-ride. Crossing it starts the timer, crossing it again ends the lap (3 buzzes). You race your best lap as you go
+- **Roads you ride often:** found by themselves after three goes, then timed against your best
+- **Quiet turns:** turns you've taken three times the same way stop buzzing
+- **No gravel:** routes with loose ground are asked for again until they go round it
+- **Home:** a loop that gets you back by a set time, and one button that routes you home mid-ride
+- **Sensors:** Bluetooth heart rate and cadence. One long rumble when you've been over your easy heart rate for 20 seconds
+- **Rides:** a diary with a calendar, comparison with the last time, a summary to paste to a coach, and automatic backup to a folder you choose
 
 ## Set up
 
@@ -20,7 +25,7 @@ Never add a key, a GPX file, a backup or `private.json` to this repository: they
 
 ## How it fits together
 
-- `Web/` is the interface. `logic.js` is the route maths and `nav.js` decides when to buzz.
+- `Web/` is the interface. `logic.js` is the route maths and `nav.js` decides when to buzz. `ui.js` is how things move.
 - `Sources/RideEngine.swift` runs `nav.js` outside the web page, because iOS pauses web pages when the phone is locked.
 
 Map data: OpenStreetMap contributors, via OpenMapTiles and OpenFreeMap. Routing: openrouteservice by HeiGIT. Postcodes: postcodes.io. Wind: Open-Meteo.
