@@ -21,5 +21,9 @@ struct RideAttributes: ActivityAttributes {
         var lap = 1
         var lapFrom: Date?
         var lastLap: Int?
+        /// Racing your best: seconds behind, or ahead if negative.
+        var ghost: Int?
+        var ghostName = ""
+        var heart: Int?
     }
 }

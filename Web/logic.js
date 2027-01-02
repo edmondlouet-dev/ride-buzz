@@ -189,7 +189,7 @@
   // Lower is better. Hitting the target matters most, then doubling back, then the wishes.
   function score(r, want) {
     const got = want.seconds ? r.seconds / want.seconds : r.distance / want.distance;
-    let s = Math.abs(got - 1) * 8 + r.overlap * 2;
+    let s = Math.abs(got - 1) * 8 + r.overlap * 2 + (r.rough || 0) / 20;
     const perKm = 1 / Math.max(r.distance / 1000, 1), climb = r.ascent * perKm;
     if (want.hills === 'flat') s += climb / 15;
     if (want.hills === 'hilly') s -= climb / 15;
@@ -215,12 +215,134 @@
     return out;
   }
 
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  function gpx(route) {
-    const pts = route.line.map((p) => `<trkpt lat="${p[1]}" lon="${p[0]}">${p.length > 2 ? `<ele>${p[2]}</ele>` : ''}${p[3] ? `<time>${new Date(p[3] * 1000).toISOString()}</time>` : ''}</trkpt>`).join('\n');
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Squiggle" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
+  /* ---------- no gravel ---------- */
+  // openrouteservice surface numbers: unpaved, compacted, gravel, dirt, ground, sand, grass.
+  const LOOSE = new Set([2, 8, 9, 10, 11, 12, 15, 16, 17, 18]);
+  // Finds loose ground on a route, plus steps, and paths or tracks whose surface nobody has recorded.
+  function rough(line, surface, waytypes) {
+    const code = new Array(line.length - 1).fill(0), way = code.slice();
+    for (const [a, b, v] of surface || []) code.fill(v, a, b);
+    for (const [a, b, v] of waytypes || []) way.fill(v, a, b);
+    let bad = 0, run = [];
+    const spots = [];
+    const close = () => {
+      if (run.length > 1) {
+        const c = along(run), total = c[c.length - 1], n = Math.max(1, Math.round(total / 400));
+        bad += total;
+        if (total >= 4) for (let i = 0; i < n; i++) spots.push(pointAt(run, c, (total * (i + 0.5)) / n).map((v) => +v.toFixed(6)));
+      }
+      run = [];
+    };
+    for (let i = 0; i < code.length; i++) {
+      if (LOOSE.has(code[i]) || way[i] === 8 || (code[i] === 0 && (way[i] === 4 || way[i] === 5))) {
+        if (!run.length) run.push(line[i]);
+        run.push(line[i + 1]);
+      } else close();
+    }
+    close();
+    return { metres: Math.round(bad), spots };
+  }
+  // Small boxes for the router to keep out of.
+  function boxes(spots, half = 7) {
+    return { type: 'MultiPolygon', coordinates: spots.map(([x, y]) => {
+      const w = half / (111320 * Math.cos(y * RAD)), h = half / 111320, q = (a, b) => [+(x + a * w).toFixed(6), +(y + b * h).toFixed(6)];
+      return [[q(-1, -1), q(1, -1), q(1, 1), q(-1, 1), q(-1, -1)]];
+    }) };
   }
 
-  const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, speedFor, effortFor, seconds, paceFor, score, best, gpx, esc };
+  /* ---------- learning from your rides ---------- */
+  // Marks the turns you know: taken at least three times, and nearly always this way.
+  function markKnown(turns, line, rides) {
+    const cum = along(line);
+    return turns.map((t) => {
+      const { known, ...turn } = t;
+      if (known) turn.buzz = true;
+      if (!turn.buzz) return turn;
+      const a = pointAt(line, cum, turn.at - 35), b = pointAt(line, cum, turn.at + 35), way = bearing(pointAt(line, cum, turn.at - 60), a);
+      let same = 0, other = 0;
+      for (const r of rides) {
+        const l = r.line;
+        for (let i = 1; i < l.length; i++) {
+          if (Math.min(l[i - 1][1], l[i][1]) > a[1] + 0.0003 || Math.max(l[i - 1][1], l[i][1]) < a[1] - 0.0003) continue;
+          if (offset(a, l[i - 1], l[i]).d > 22 || Math.abs(swing(way, bearing(l[i - 1], l[i]))) > 50) continue;
+          // Which way did that ride go next?
+          let far = 0, hit = false;
+          for (; i < l.length && far < 170; i++) { if (offset(b, l[i - 1], l[i]).d < 22) hit = true; far += metres(l[i - 1], l[i]); }
+          if (hit) same++; else other++;
+        }
+      }
+      return same >= 3 && same / (same + other) >= 0.7 ? { ...turn, buzz: false, known: true } : turn;
+    });
+  }
+
+  // Did two rides take the same route, the same way round?
+  function sameRoute(a, b) {
+    const la = length(a), lb = length(b);
+    if (la < 500 || la / lb > 1.12 || lb / la > 1.12) return false;
+    const share = (x, y) => { const p = sample(x, 150); let n = 0; for (const q of p) { for (let i = 1; i < y.length; i++) if (offset(q, y[i - 1], y[i]).d < 45) { n++; break; } } return n / p.length; };
+    const quarter = (l, d) => pointAt(l, along(l), d / 4);
+    return metres(quarter(a, la), quarter(b, lb)) < 500 && share(a, b) > 0.88 && share(b, a) > 0.88;
+  }
+
+  // Finds stretches of `track` you've ridden twice before, this way, without stopping. Tracks are [lon, lat, height, seconds, speed].
+  function findStretches(track, others, have) {
+    const STEP = 25, CELL = 30 / 111320;
+    const walk = (t, timed) => {
+      const pts = sample(t, STEP), out = [];
+      let cum, j = 0;
+      if (timed) cum = along(t);
+      for (let i = 1; i < pts.length - 1; i++) {
+        const o = { p: pts[i], at: i * STEP, way: bearing(pts[i - 1], pts[i + 1]), stop: false };
+        if (timed) {
+          // Twelve seconds or more over 25 metres means you stopped or crawled.
+          const time = (at) => { while (j < cum.length - 2 && cum[j + 1] < at) j++; const d = cum[j + 1] - cum[j]; return t[j][3] + (d > 0 ? Math.min(1, (at - cum[j]) / d) : 0) * (t[j + 1][3] - t[j][3]); };
+          const a = time(o.at - STEP); o.stop = time(o.at) - a > 12;
+        }
+        out.push(o);
+      }
+      return out;
+    };
+    const grid = new Map(), key = (p, dx, dy) => Math.floor(p[0] / (CELL / 0.62)) + dx + ',' + (Math.floor(p[1] / CELL) + dy);
+    const add = (list, ride) => { for (const o of list) { const k = key(o.p, 0, 0); if (!grid.has(k)) grid.set(k, []); grid.get(k).push({ ...o, ride }); } };
+    const mine = walk(track, true);
+    others.forEach((t, i) => add(walk(t), i));
+    add(mine, 'me');
+    const done = new Map();
+    for (const h of have) for (const o of walk(h.line)) { const k = key(o.p, 0, 0); if (!done.has(k)) done.set(k, []); done.get(k).push(o); }
+    const close = (map, o) => { const out = []; for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (const q of map.get(key(o.p, x, y)) || []) if (Math.abs(swing(o.way, q.way)) < 45 && metres(o.p, q.p) < 28) out.push(q); return out; };
+    const good = mine.map((o) => {
+      if (o.stop || close(done, o).length) return false;
+      const passes = new Set();
+      for (const q of close(grid, o)) if (q.ride !== 'me') passes.add(q.ride); else if (Math.abs(q.at - o.at) > 400) passes.add('me' + Math.round(q.at / 300));
+      return passes.size >= 2;
+    });
+    // Ignore a dropout of a sample or two, but never a stop.
+    for (let i = 2; i < good.length - 2; i++) if (!good[i] && !mine[i].stop && (good[i - 1] || good[i - 2]) && (good[i + 1] || good[i + 2]) && !close(done, mine[i]).length) good[i] = true;
+    const found = [];
+    for (let i = 0; i < good.length; i++) {
+      if (!good[i]) continue;
+      let j = i;
+      // Stop at a lap: a stretch never runs over itself.
+      const again = (k) => { for (let m = i; m < k - 16; m += 1) if (metres(mine[m].p, mine[k].p) < 28 && Math.abs(swing(mine[m].way, mine[k].way)) < 45) return true; return false; };
+      while (j + 1 < good.length && good[j + 1] && !again(j + 1)) j++;
+      // Keep clear of the junctions at each end.
+      const a = mine[i].at + 50, b = mine[j].at - 50;
+      if (b - a >= 800) {
+        const cum = along(track), line = [pointAt(track, cum, a), ...track.filter((_, k) => cum[k] > a && cum[k] < b).map((q) => [q[0], q[1]]), pointAt(track, cum, b)];
+        found.push({ line: simplify(line, 4).map((q) => q.map((v) => +v.toFixed(6))), distance: Math.round(b - a) });
+      }
+      while (j + 1 < good.length && good[j + 1] && found.length && again(j + 1)) j++;
+      i = j;
+    }
+    return found.sort((x, y) => y.distance - x.distance).slice(0, 4);
+  }
+
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  function gpx(route) {
+    const pts = route.line.map((p) => `<trkpt lat="${p[1]}" lon="${p[0]}">${p.length > 2 ? `<ele>${p[2]}</ele>` : ''}${p[3] ? `<time>${new Date(p[3] * 1000).toISOString()}</time>` : ''}${p[5] > 0 ? `<extensions><x:TrackPointExtension><x:hr>${p[5]}</x:hr></x:TrackPointExtension></extensions>` : ''}</trkpt>`).join('\n');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Squiggle" xmlns="http://www.topografix.com/GPX/1/1" xmlns:x="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><name>${esc(route.name)}</name><trkseg>\n${pts}\n</trkseg></trk></gpx>\n`;
+  }
+
+  const api = { metres, length, sample, waypoints, overlap, quiet, bearing, swing, along, pointAt, angle, turns, simplify, offset, rough, boxes, markKnown, sameRoute, findStretches, speedFor, effortFor, seconds, paceFor, score, best, gpx, esc };
   if (typeof module !== 'undefined') module.exports = api; else root.L = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

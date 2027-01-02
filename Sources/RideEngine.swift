@@ -13,6 +13,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private let buzzer = Buzzer()
     private let card = LiveCard()
+    let sensors = Sensors()
     private var script: JSContext?
     private var file: FileHandle?
     private var startedAt = Date()
@@ -54,10 +55,14 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
 
     @objc private func slept() {
         manager.stopUpdatingHeading()
-        if !riding { manager.stopUpdatingLocation() }
+        if !riding {
+            manager.stopUpdatingLocation()
+            sensors.setAwake(false)
+        }
     }
 
     @objc private func woke() {
+        sensors.setAwake(true)
         guard watching || riding else { return }
         manager.startUpdatingLocation()
         manager.startUpdatingHeading()
@@ -85,8 +90,8 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
 
     // MARK: Riding
 
-    /// `route` is the route as JSON, or nil to just record.
-    func start(route: String?, _ done: @escaping (String?) -> Void) {
+    /// `route` is the route as JSON, or nil to just record. `extra` holds your usual stretches and easy heart rate.
+    func start(route: String?, extra: String?, _ done: @escaping (String?) -> Void) {
         guard !riding else { return done("A ride is already going.") }
         permission { problem in
             if let problem { return done(problem) }
@@ -94,7 +99,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
                 return done("Turn on Precise Location in Settings > Privacy & Security > Location Services > Squiggle.")
             }
             do { try self.openTrack() } catch { return done("Couldn't start recording: \(error.localizedDescription)") }
-            guard self.loadScript(route) else {
+            guard self.loadScript(route, extra) else {
                 self.clear()
                 return done("Couldn't load the turn directions.")
             }
@@ -111,10 +116,11 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Sets the lap start line, as JSON [longitude, latitude], or clears it with nil.
-    func gate(_ at: String?) -> Bool {
+    /// Changes the lap line, the route or the easy limit during a ride. nav.js reads the JSON.
+    func change(_ json: String) -> Bool {
         guard riding, let nav = script?.objectForKeyedSubscript("Nav") else { return false }
-        nav.invokeMethod("gate", withArguments: [at ?? NSNull()])
+        nav.invokeMethod("change", withArguments: [json])
+        defer { script?.exception = nil }
         return script?.exception == nil
     }
 
@@ -130,7 +136,7 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         return recorded()
     }
 
-    /// One reading per line: longitude, latitude, height, time in seconds, accuracy, speed in m/s (-1 if unknown).
+    /// One reading per line: longitude, latitude, height, time in seconds, accuracy, speed in m/s, heart rate, cadence. -1 means unknown.
     func recorded() -> String { (try? String(contentsOf: track, encoding: .utf8)) ?? "" }
 
     func clear() {
@@ -152,13 +158,13 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
         file = try FileHandle(forWritingTo: track)
     }
 
-    private func loadScript(_ route: String?) -> Bool {
+    private func loadScript(_ route: String?, _ extra: String?) -> Bool {
         guard let context = JSContext(), let web = Bundle.main.resourceURL?.appendingPathComponent("Web") else { return false }
         for name in ["logic.js", "nav.js"] {
             guard let code = try? String(contentsOf: web.appendingPathComponent(name), encoding: .utf8) else { return false }
             context.evaluateScript(code)
         }
-        context.objectForKeyedSubscript("Nav")?.invokeMethod("start", withArguments: [route ?? NSNull()])
+        context.objectForKeyedSubscript("Nav")?.invokeMethod("start", withArguments: [route ?? NSNull(), extra ?? NSNull()])
         guard context.exception == nil else { return false }
         script = context
         return true
@@ -170,19 +176,21 @@ final class RideEngine: NSObject, CLLocationManagerDelegate {
                   "acc": l.horizontalAccuracy, "speed": l.speed, "course": l.course])
         }
         guard riding else { return }
+        let heart = sensors.heartNow ?? -1, cadence = sensors.cadenceNow ?? -1
         for l in locations where l.horizontalAccuracy >= 0 && l.horizontalAccuracy < 50 && l.timestamp >= startedAt {
             let t = l.timestamp.timeIntervalSince1970
-            let line = String(format: "%.6f,%.6f,%.1f,%.1f,%.0f,%.2f\n", locale: Locale(identifier: "en_US_POSIX"),
-                              l.coordinate.longitude, l.coordinate.latitude, l.altitude, t, l.horizontalAccuracy, l.speed)
+            let line = String(format: "%.6f,%.6f,%.1f,%.1f,%.0f,%.2f,%d,%d\n", locale: Locale(identifier: "en_US_POSIX"),
+                              l.coordinate.longitude, l.coordinate.latitude, l.altitude, t, l.horizontalAccuracy, l.speed, heart, cadence)
             try? file?.write(contentsOf: Data(line.utf8))
             guard let reply = script?.objectForKeyedSubscript("Nav")?.invokeMethod("fix", withArguments: [
-                l.coordinate.longitude, l.coordinate.latitude, l.horizontalAccuracy, l.speed, t,
+                l.coordinate.longitude, l.coordinate.latitude, l.horizontalAccuracy, l.speed, t, heart, cadence,
             ])?.toString(),
                 let state = try? JSONSerialization.jsonObject(with: Data(reply.utf8)) as? [String: Any]
             else { continue }
             lastState = reply
             let pulses = state["pulses"] as? Int ?? 0
-            if pulses > 0 { buzzer.buzz(pulses) }
+            let ease = state["ease"] as? Bool ?? false
+            if pulses > 0 { buzzer.buzz(pulses) } else if ease { buzzer.rumble() }
             card.update(state, now: pulses > 0)
         }
         if UIApplication.shared.applicationState != .background { sendState() }

@@ -68,16 +68,20 @@ final class BundleFiles: NSObject, WKURLSchemeHandler {
 
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate {
     private let ride = RideEngine()
+    private let backup = Backup()
+    private let tap = UIImpactFeedbackGenerator(style: .soft)
     private weak var page: EdgeAwareWebView?
     private let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
 
     func attach(_ view: EdgeAwareWebView) {
         page = view
-        ride.send = { [weak view] message in
+        let send: ([String: Any]) -> Void = { [weak view] message in
             guard let data = try? JSONSerialization.data(withJSONObject: message),
                   let json = String(data: data, encoding: .utf8) else { return }
             view?.evaluateJavaScript("window.fromApp && fromApp(\(json))")
         }
+        ride.send = send
+        ride.sensors.changed = send
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { page?.sendEdges() }
@@ -125,8 +129,31 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         case "api": api(body, replyHandler)
         case "share": share(body, replyHandler)
         case "watch": ride.watch(ask: body["ask"] as? Bool ?? false, finish)
-        case "rideStart": ride.start(route: body["route"] as? String, finish)
-        case "gate": finish(ride.gate(body["at"] as? String) ? nil : "Start a ride first.")
+        case "rideStart": ride.start(route: body["route"] as? String, extra: body["extra"] as? String, finish)
+        case "rideChange": finish(ride.change(body["data"] as? String ?? "") ? nil : "Start a ride first.")
+        case "tap":
+            tap.impactOccurred(intensity: 0.7)
+            finish(nil)
+        case "copy":
+            UIPasteboard.general.string = body["text"] as? String ?? ""
+            finish(nil)
+        case "sensors":
+            let id = body["id"] as? String ?? ""
+            switch body["do"] as? String {
+            case "scan": ride.sensors.scan(true)
+            case "stop": ride.sensors.scan(false)
+            case "add": ride.sensors.add(id)
+            case "forget": ride.sensors.forget(id)
+            default: break
+            }
+            replyHandler(ride.sensors.summary, nil)
+        case "backupState": replyHandler(backup.state, nil)
+        case "backupPick":
+            guard let top = topScreen else { return replyHandler(nil, "No window") }
+            backup.pick(from: top, replyHandler)
+        case "backupRead": backup.read(have: body["have"] as? [String] ?? [], replyHandler)
+        case "backupWrite":
+            backup.write(planner: body["data"] as? String ?? "", rides: body["rides"] as? [String] ?? [], gone: body["gone"] as? [String] ?? [], replyHandler)
         case "rideStop": replyHandler(ride.stop(), nil)
         case "rideRecorded": replyHandler(ride.recorded(), nil)
         case "rideClear":
@@ -169,6 +196,12 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
         }.resume()
     }
 
+    private var topScreen: UIViewController? {
+        var top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first?.rootViewController
+        while let next = top?.presentedViewController { top = next }
+        return top
+    }
+
     private func share(_ body: [String: Any], _ reply: @escaping (Any?, String?) -> Void) {
         guard let text = body["text"] as? String else { return reply(nil, "Nothing to share") }
         var item: Any = text
@@ -178,9 +211,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDeleg
             do { try Data(text.utf8).write(to: file, options: .atomic) } catch { return reply(nil, error.localizedDescription) }
             item = file
         }
-        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-        guard var top = window?.rootViewController else { return reply(nil, "No window") }
-        while let next = top.presentedViewController { top = next }
+        guard let top = topScreen else { return reply(nil, "No window") }
         top.present(UIActivityViewController(activityItems: [item], applicationActivities: nil), animated: true)
         reply(true, nil)
     }

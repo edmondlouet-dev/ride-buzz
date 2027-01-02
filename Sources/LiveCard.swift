@@ -45,8 +45,13 @@ final class LiveCard {
             c.lapFrom = (lap["since"] as? Double).map { Date(timeIntervalSince1970: $0) }
             c.lastLap = (lap["last"] as? Double).map { Int($0.rounded()) }
         }
+        c.heart = state["hr"] as? Int
+        if let ghost = state["ghost"] as? [String: Any], let gap = ghost["delta"] as? Double {
+            c.ghost = Int(gap.rounded())
+            c.ghostName = ghost["name"] as? String ?? ""
+        }
         let changed = c.paused != sent.paused || c.offRoute != sent.offRoute || c.small != sent.small
-            || c.hasLine != sent.hasLine || c.lapFrom != sent.lapFrom
+            || c.hasLine != sent.hasLine || c.lapFrom != sent.lapFrom || (c.ghost == nil) != (sent.ghost == nil)
         guard now || changed || Date().timeIntervalSince(sentAt) >= 2 else { return }
         sent = c
         sentAt = Date()
